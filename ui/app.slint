@@ -1,0 +1,556 @@
+import "./fonts/HankenGrotesk-400.ttf";
+import "./fonts/HankenGrotesk-500.ttf";
+import "./fonts/HankenGrotesk-600.ttf";
+
+export struct Row {
+    title: string,
+    subtitle: string,
+    meta: string,
+    art: image,
+    has-art: bool,
+    // 0 track, 1 playlist, 2 liked songs
+    kind: int,
+}
+
+global Theme {
+    out property <color> bg: #0b0c0f;
+    out property <color> text: #f3f4f6;
+    out property <color> dim: #a1a3ad;
+    out property <color> faint: #62656f;
+    out property <color> line: #ffffff14;
+    out property <length> row-h: 56px;
+}
+
+// Lucide icons (lucide.dev, ISC licence), 24x24 viewbox.
+global Icons {
+    out property <string> search: "M 19 11 A 8 8 0 1 1 3 11 A 8 8 0 1 1 19 11 Z M 21 21 L 16.65 16.65";
+    out property <string> play: "M 6 3 L 20 12 L 6 21 Z";
+    out property <string> pause: "M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z";
+    out property <string> next: "M 5 4 L 15 12 L 5 20 Z M 19 5 L 19 19";
+    out property <string> prev: "M 19 20 L 9 12 L 19 4 Z M 5 19 L 5 5";
+    out property <string> music: "M 9 18 L 9 5 L 21 3 L 21 16 M 9 18 A 3 3 0 1 1 3 18 A 3 3 0 1 1 9 18 Z M 21 16 A 3 3 0 1 1 15 16 A 3 3 0 1 1 21 16 Z";
+    out property <string> list-music: "M 21 15 L 21 6 M 21 15.5 A 2.5 2.5 0 1 1 16 15.5 A 2.5 2.5 0 1 1 21 15.5 Z M 12 12 L 3 12 M 16 6 L 3 6 M 12 18 L 3 18";
+    out property <string> heart: "M 19 14 C 20.49 12.54 22 10.79 22 8.5 A 5.5 5.5 0 0 0 16.5 3 C 14.74 3 13.5 3.5 12 5 C 10.5 3.5 9.26 3 7.5 3 A 5.5 5.5 0 0 0 2 8.5 C 2 10.8 3.5 12.55 5 14 L 12 21 Z";
+}
+
+component Icon inherits Path {
+    in property <string> icon;
+    in property <color> tint: Theme.text;
+    in property <bool> filled: false;
+    commands: root.icon;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.tint;
+    stroke-width: 2px;
+    fill: root.filled ? root.tint : transparent;
+}
+
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> filled: true;
+    in property <length> size: 34px;
+    in property <color> tint: Theme.text;
+    in property <color> fill-color: transparent;
+    callback clicked;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: ta.pressed ? #ffffff2a : ta.has-hover ? #ffffff16 : root.fill-color;
+    animate background { duration: 120ms; }
+    Icon {
+        icon: root.icon;
+        tint: root.tint;
+        filled: root.filled;
+        width: root.size * 0.42;
+        height: root.size * 0.42;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Key inherits Rectangle {
+    in property <string> label;
+    background: #ffffff0f;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: #ffffff12;
+    width: t.preferred-width + 12px;
+    height: 20px;
+    t := Text {
+        text: root.label;
+        font-size: 11px;
+        font-weight: 600;
+        color: Theme.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Hint inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> label;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Key { label: root.key; }
+    }
+    Text {
+        text: root.label;
+        font-size: 11px;
+        color: Theme.faint;
+        vertical-alignment: center;
+    }
+}
+
+component Pill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <color> accent;
+    callback clicked;
+    height: 26px;
+    width: t.preferred-width + 24px;
+    border-radius: 13px;
+    background: root.active ? root.accent.with-alpha(0.2) : ta.has-hover ? #ffffff0d : transparent;
+    animate background { duration: 140ms; }
+    t := Text {
+        text: root.label;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.active ? Theme.text : Theme.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component RowItem inherits Rectangle {
+    in property <Row> data;
+    in property <bool> selected;
+    in property <color> accent;
+    callback clicked;
+    border-radius: 10px;
+    background: root.selected ? root.accent.with-alpha(0.15) : ta.has-hover ? #ffffff08 : transparent;
+    animate background { duration: 90ms; }
+
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: root.selected ? 22px : 0px;
+        border-radius: 1.5px;
+        background: root.accent;
+        animate height { duration: 140ms; easing: ease-out; }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: root.data.kind == 0 ? 6px : 8px;
+                clip: true;
+                background: root.data.kind == 2 ? root.accent.with-alpha(0.35) : #ffffff0f;
+                if root.data.has-art: Image {
+                    source: root.data.art;
+                    width: parent.width;
+                    height: parent.height;
+                    image-fit: cover;
+                }
+                if !root.data.has-art: Icon {
+                    icon: root.data.kind == 2 ? Icons.heart : root.data.kind == 1 ? Icons.list-music : Icons.music;
+                    filled: root.data.kind == 2;
+                    tint: root.data.kind == 2 ? Theme.text : Theme.faint;
+                    width: 18px;
+                    height: 18px;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.data.title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 500;
+                overflow: elide;
+            }
+            Text {
+                text: root.data.subtitle;
+                color: Theme.dim;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.data.meta;
+            color: Theme.faint;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Popup inherits Window {
+    title: "Pluck";
+    no-frame: true;
+    width: 680px;
+    height: 540px;
+    background: Theme.bg;
+    default-font-family: "Hanken Grotesk";
+    default-font-size: 14px;
+
+    in property <color> accent: #8b93ff;
+    in property <image> glow;
+    in property <bool> has-glow;
+
+    in property <bool> np-visible;
+    in property <string> np-title;
+    in property <string> np-artist;
+    in property <string> np-device;
+    in property <image> np-art;
+    in property <bool> has-np-art;
+    in-out property <bool> np-playing;
+    in property <float> np-progress;
+    in property <string> np-time;
+
+    in property <[Row]> rows;
+    in-out property <int> selected: 0;
+    in property <int> tab: 0;
+    in property <string> status;
+    in property <bool> loading;
+    in-out property <string> query;
+
+    callback query-edited(string);
+    callback activate(int, bool);
+    callback toggle-play();
+    callback skip(bool);
+    callback switch-tab(int);
+    callback dismiss();
+
+    public function reset-scroll() {
+        flick.content-y = 0;
+        root.selected = 0;
+    }
+
+    function move(delta: int) {
+        if (root.rows.length == 0) { return; }
+        root.selected = Math.clamp(root.selected + delta, 0, root.rows.length - 1);
+        let top = root.selected * Theme.row-h;
+        if (top < -flick.content-y) {
+            flick.content-y = -top;
+        } else if (top + Theme.row-h > -flick.content-y + flick.height) {
+            flick.content-y = -(top + Theme.row-h - flick.height);
+        }
+    }
+
+    forward-focus: search;
+
+    // Ambient light from the current cover, fading into the background.
+    if root.has-glow: Image {
+        source: root.glow;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+        opacity: 0.55;
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, #0b0c0f55 0%, #0b0c0fd9 38%, #0b0c0f 70%);
+    }
+
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.move(-1);
+                return accept;
+            }
+            if (event.text == Key.PageDown) {
+                root.move(6);
+                return accept;
+            }
+            if (event.text == Key.PageUp) {
+                root.move(-6);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.activate(root.selected, event.modifiers.shift);
+                return accept;
+            }
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                if (root.query == "") {
+                    root.switch-tab(root.tab == 0 ? 1 : 0);
+                }
+                return accept;
+            }
+            if (event.modifiers.control && event.text == " ") {
+                root.toggle-play();
+                return accept;
+            }
+            if (event.modifiers.control && event.text == Key.RightArrow) {
+                root.skip(true);
+                return accept;
+            }
+            if (event.modifiers.control && event.text == Key.LeftArrow) {
+                root.skip(false);
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 12px;
+
+            // Search
+            Rectangle {
+                height: 54px;
+                border-radius: 14px;
+                background: #ffffff0c;
+                border-width: 1px;
+                border-color: search.has-focus ? root.accent.with-alpha(0.5) : Theme.line;
+                animate border-color { duration: 160ms; }
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            icon: Icons.search;
+                            tint: Theme.dim;
+                            width: 18px;
+                            height: 18px;
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Text {
+                            x: 0;
+                            width: parent.width;
+                            visible: root.query == "";
+                            text: "Search songs, artists, albums";
+                            color: Theme.faint;
+                            font-size: 17px;
+                            vertical-alignment: center;
+                        }
+                        search := TextInput {
+                            x: 0;
+                            width: parent.width;
+                            text <=> root.query;
+                            single-line: true;
+                            font-size: 17px;
+                            color: Theme.text;
+                            selection-background-color: root.accent.with-alpha(0.4);
+                            vertical-alignment: center;
+                            edited => { root.query-edited(self.text); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Key { label: "Esc"; }
+                    }
+                }
+            }
+
+            // Now playing
+            if root.np-visible: Rectangle {
+                height: 80px;
+                border-radius: 14px;
+                background: #ffffff09;
+                border-width: 1px;
+                border-color: #ffffff10;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 14px;
+                    Rectangle {
+                        width: 56px;
+                        height: 56px;
+                        border-radius: 10px;
+                        clip: true;
+                        background: #ffffff10;
+                        if root.has-np-art: Image {
+                            source: root.np-art;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: cover;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.np-title;
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.np-device == "" ? root.np-artist : root.np-artist + "  ·  " + root.np-device;
+                            font-size: 12px;
+                            color: Theme.dim;
+                            overflow: elide;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            padding-top: 4px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Rectangle {
+                                    height: 3px;
+                                    border-radius: 1.5px;
+                                    background: #ffffff16;
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.width * root.np-progress;
+                                        height: parent.height;
+                                        border-radius: 1.5px;
+                                        background: root.accent;
+                                        animate width { duration: 900ms; }
+                                    }
+                                }
+                            }
+                            Text {
+                                text: root.np-time;
+                                font-size: 11px;
+                                color: Theme.faint;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: Icons.prev;
+                                    tint: Theme.dim;
+                                    clicked => { root.skip(false); }
+                                }
+                            }
+                            IconButton {
+                                icon: root.np-playing ? Icons.pause : Icons.play;
+                                size: 42px;
+                                tint: Theme.bg;
+                                fill-color: Theme.text;
+                                clicked => { root.toggle-play(); }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: Icons.next;
+                                    tint: Theme.dim;
+                                    clicked => { root.skip(true); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section header
+            HorizontalLayout {
+                height: 26px;
+                spacing: 4px;
+                if root.query == "": Pill {
+                    label: "Recent";
+                    active: root.tab == 0;
+                    accent: root.accent;
+                    clicked => { root.switch-tab(0); }
+                }
+                if root.query == "": Pill {
+                    label: "Playlists";
+                    active: root.tab == 1;
+                    accent: root.accent;
+                    clicked => { root.switch-tab(1); }
+                }
+                if root.query != "": Text {
+                    text: "Songs";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.loading: Text {
+                    text: "Loading…";
+                    font-size: 11px;
+                    color: Theme.faint;
+                    vertical-alignment: center;
+                }
+            }
+
+            // List
+            Rectangle {
+                vertical-stretch: 1;
+                flick := Flickable {
+                    content-height: root.rows.length * Theme.row-h;
+                    for row[i] in root.rows: RowItem {
+                        y: i * Theme.row-h;
+                        width: flick.width;
+                        height: Theme.row-h;
+                        data: row;
+                        selected: i == root.selected;
+                        accent: root.accent;
+                        clicked => {
+                            root.selected = i;
+                            root.activate(i, false);
+                        }
+                    }
+                }
+                if root.status != "" && root.rows.length == 0: Text {
+                    width: parent.width - 60px;
+                    text: root.status;
+                    color: Theme.dim;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Footer
+            HorizontalLayout {
+                height: 22px;
+                spacing: 16px;
+                Hint { key: "Enter"; label: "Play"; }
+                Hint { key: "Shift Enter"; label: "Queue"; }
+                Hint { key: "Tab"; label: "Recent / Playlists"; }
+                Hint { key: "Ctrl Space"; label: "Pause"; }
+                Rectangle { horizontal-stretch: 1; }
+                if root.status != "" && root.rows.length > 0: Text {
+                    text: root.status;
+                    font-size: 11px;
+                    color: Theme.dim;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

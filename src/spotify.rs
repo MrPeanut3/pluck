@@ -1,0 +1,326 @@
+//! The bits of the Spotify Web API that Pluck uses.
+
+use crate::auth::{self, Token};
+use crate::config::Config;
+use serde_json::{Value, json};
+use std::sync::Mutex;
+use std::time::Duration;
+
+const API: &str = "https://api.spotify.com/v1";
+
+pub struct Api {
+    cfg: Config,
+    token: Mutex<Token>,
+    agent: ureq::Agent,
+}
+
+/// Something the list can show.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub title: String,
+    pub subtitle: String,
+    pub meta: String,
+    pub art_url: Option<String>,
+    pub action: Action,
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    /// Play a track inside a context (album/playlist) so music keeps going after it.
+    Track { uri: String, context: Option<String> },
+    /// Play a whole playlist/album from the start.
+    Context(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Playback {
+    pub title: String,
+    pub artist: String,
+    pub device: String,
+    pub art_url: Option<String>,
+    pub is_playing: bool,
+    pub progress_ms: u64,
+    pub duration_ms: u64,
+}
+
+pub fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .user_agent("pluck/0.1")
+        .build()
+}
+
+impl Api {
+    pub fn new(cfg: Config) -> Result<Api, String> {
+        let token = auth::load_token(&cfg).ok_or("Not logged in. Run: pluck login")?;
+        Ok(Api { cfg, token: Mutex::new(token), agent: agent() })
+    }
+
+    fn bearer(&self, force_refresh: bool) -> Result<String, String> {
+        let mut t = self.token.lock().map_err(|_| "token lock poisoned")?;
+        if force_refresh || t.expires_at <= auth::now() + 30 {
+            *t = auth::refresh(&self.cfg, &t)
+                .map_err(|e| format!("Login expired ({e}). Run: pluck login"))?;
+        }
+        Ok(format!("Bearer {}", t.access_token))
+    }
+
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<Option<Value>, String> {
+        for attempt in 0..2 {
+            let mut req = self
+                .agent
+                .request(method, &format!("{API}{path}"))
+                .set("Authorization", &self.bearer(attempt > 0)?);
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            let result = match &body {
+                Some(b) => req.send_json(b.clone()),
+                None if method == "GET" => req.call(),
+                None => req.send_string(""),
+            };
+            match result {
+                Ok(resp) => {
+                    let text = resp.into_string().unwrap_or_default();
+                    if text.trim().is_empty() {
+                        return Ok(None);
+                    }
+                    return Ok(serde_json::from_str(&text).ok());
+                }
+                Err(ureq::Error::Status(401, _)) if attempt == 0 => continue,
+                Err(ureq::Error::Status(code, resp)) => {
+                    let text = resp.into_string().unwrap_or_default();
+                    return Err(api_error(code, &text));
+                }
+                Err(ureq::Error::Transport(_)) => {
+                    return Err("Can't reach Spotify. Check your connection.".into());
+                }
+            }
+        }
+        Err("Spotify rejected the login. Run: pluck login".into())
+    }
+
+    pub fn search(&self, q: &str) -> Result<Vec<Item>, String> {
+        // Dev-mode apps get at most 10 results per page (Feb 2026).
+        let v = self.call("GET", "/search", &[("q", q), ("type", "track"), ("limit", "10")], None)?;
+        let items = v
+            .as_ref()
+            .and_then(|v| v["tracks"]["items"].as_array())
+            .map(|a| a.iter().filter_map(track_item).collect())
+            .unwrap_or_default();
+        Ok(items)
+    }
+
+    pub fn recent(&self) -> Result<Vec<Item>, String> {
+        let v = self.call("GET", "/me/player/recently-played", &[("limit", "30")], None)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for entry in v.as_ref().and_then(|v| v["items"].as_array()).into_iter().flatten() {
+            let Some(mut item) = track_item(&entry["track"]) else { continue };
+            if !seen.insert(item.title.clone() + &item.subtitle) {
+                continue;
+            }
+            // Resume from where you heard it (playlist), else its album.
+            if let (Action::Track { context, .. }, Some(ctx)) =
+                (&mut item.action, entry["context"]["uri"].as_str())
+            {
+                *context = Some(ctx.to_string());
+            }
+            out.push(item);
+        }
+        Ok(out)
+    }
+
+    pub fn playlists(&self) -> Result<Vec<Item>, String> {
+        let v = self.call("GET", "/me/playlists", &[("limit", "50")], None)?;
+        let mut out = vec![Item {
+            title: "Liked Songs".into(),
+            subtitle: "Your library".into(),
+            meta: String::new(),
+            art_url: None,
+            action: Action::Context("spotify:collection".into()),
+        }];
+        for p in v.as_ref().and_then(|v| v["items"].as_array()).into_iter().flatten() {
+            let (Some(name), Some(uri)) = (p["name"].as_str(), p["uri"].as_str()) else {
+                continue;
+            };
+            // Field is `items` since Feb 2026, `tracks` before.
+            let count = p["items"]["total"].as_u64().or(p["tracks"]["total"].as_u64());
+            out.push(Item {
+                title: name.into(),
+                subtitle: p["owner"]["display_name"].as_str().unwrap_or("").into(),
+                meta: count.map(|c| format!("{c} songs")).unwrap_or_default(),
+                art_url: pick_image(&p["images"], 64),
+                action: Action::Context(uri.into()),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn playback(&self) -> Result<Option<Playback>, String> {
+        let Some(v) = self.call("GET", "/me/player", &[("additional_types", "episode")], None)?
+        else {
+            return Ok(None);
+        };
+        let item = &v["item"];
+        if item.is_null() {
+            return Ok(None);
+        }
+        let art = if item["album"].is_object() { &item["album"]["images"] } else { &item["images"] };
+        Ok(Some(Playback {
+            title: item["name"].as_str().unwrap_or("").into(),
+            artist: artists(item).unwrap_or_else(|| {
+                item["show"]["name"].as_str().unwrap_or("").into()
+            }),
+            device: v["device"]["name"].as_str().unwrap_or("").into(),
+            art_url: pick_image(art, 160),
+            is_playing: v["is_playing"].as_bool().unwrap_or(false),
+            progress_ms: v["progress_ms"].as_u64().unwrap_or(0),
+            duration_ms: item["duration_ms"].as_u64().unwrap_or(0),
+        }))
+    }
+
+    /// The device to play on: whatever is active, else our librespot, else anything.
+    fn device_id(&self) -> Result<String, String> {
+        let v = self.call("GET", "/me/player/devices", &[], None)?;
+        let devices: Vec<Value> =
+            v.and_then(|v| v["devices"].as_array().cloned()).unwrap_or_default();
+        let usable = devices.iter().filter(|d| !d["is_restricted"].as_bool().unwrap_or(false));
+        let pick = usable
+            .clone()
+            .find(|d| d["is_active"].as_bool() == Some(true))
+            .or_else(|| {
+                usable.clone().find(|d| {
+                    d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&self.cfg.device_name))
+                })
+            })
+            .or_else(|| usable.clone().next());
+        pick.and_then(|d| d["id"].as_str().map(str::to_owned)).ok_or_else(|| {
+            "No Spotify player found. Start one: systemctl --user start pluck-player".into()
+        })
+    }
+
+    pub fn play(&self, action: &Action) -> Result<(), String> {
+        let device = self.device_id()?;
+        let body = match action {
+            Action::Track { uri, context: Some(ctx) } if ctx != "spotify:collection" => {
+                json!({ "context_uri": ctx, "offset": { "uri": uri } })
+            }
+            Action::Track { uri, .. } => json!({ "uris": [uri] }),
+            Action::Context(ctx) if ctx == "spotify:collection" => return self.play_liked(&device),
+            Action::Context(ctx) => json!({ "context_uri": ctx }),
+        };
+        self.call("PUT", "/me/player/play", &[("device_id", &device)], Some(body)).map(|_| ())
+    }
+
+    /// Liked Songs has no context URI the API accepts, so play the newest 50 in order.
+    fn play_liked(&self, device: &str) -> Result<(), String> {
+        let v = self.call("GET", "/me/tracks", &[("limit", "50")], None)?;
+        let uris: Vec<&str> = v
+            .as_ref()
+            .and_then(|v| v["items"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["track"]["uri"].as_str())
+            .collect();
+        if uris.is_empty() {
+            return Err("No liked songs yet.".into());
+        }
+        self.call("PUT", "/me/player/play", &[("device_id", device)], Some(json!({ "uris": uris })))
+            .map(|_| ())
+    }
+
+    pub fn queue(&self, uri: &str) -> Result<(), String> {
+        let device = self.device_id()?;
+        self.call("POST", "/me/player/queue", &[("uri", uri), ("device_id", &device)], None)
+            .map(|_| ())
+    }
+
+    pub fn set_playing(&self, play: bool) -> Result<(), String> {
+        if play {
+            let device = self.device_id()?;
+            self.call("PUT", "/me/player/play", &[("device_id", &device)], None).map(|_| ())
+        } else {
+            self.call("PUT", "/me/player/pause", &[], None).map(|_| ())
+        }
+    }
+
+    pub fn skip(&self, forward: bool) -> Result<(), String> {
+        let path = if forward { "/me/player/next" } else { "/me/player/previous" };
+        self.call("POST", path, &[], None).map(|_| ())
+    }
+
+    pub fn devices_summary(&self) -> Result<Vec<String>, String> {
+        let v = self.call("GET", "/me/player/devices", &[], None)?;
+        Ok(v.and_then(|v| v["devices"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|d| {
+                format!(
+                    "{}{}",
+                    d["name"].as_str().unwrap_or("?"),
+                    if d["is_active"].as_bool() == Some(true) { " (active)" } else { "" }
+                )
+            })
+            .collect())
+    }
+}
+
+fn api_error(code: u16, body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let msg = v["error"]["message"].as_str().unwrap_or("");
+    let reason = v["error"]["reason"].as_str().unwrap_or("");
+    match (code, reason) {
+        (403, "PREMIUM_REQUIRED") => "Spotify Premium is needed to control playback.".into(),
+        (404, _) if msg.contains("device") || reason == "NO_ACTIVE_DEVICE" => {
+            "No Spotify player found. Start one: systemctl --user start pluck-player".into()
+        }
+        (429, _) => "Spotify says: too many requests. Wait a moment.".into(),
+        _ if !msg.is_empty() => format!("Spotify: {msg} ({code})"),
+        _ => format!("Spotify error {code}"),
+    }
+}
+
+fn artists(v: &Value) -> Option<String> {
+    let names: Vec<&str> = v["artists"].as_array()?.iter().filter_map(|a| a["name"].as_str()).collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// Smallest image that is still at least `min` px wide (Spotify lists largest first).
+fn pick_image(images: &Value, min: u64) -> Option<String> {
+    let list = images.as_array()?;
+    list.iter()
+        .rev()
+        .find(|i| i["width"].as_u64().is_none_or(|w| w >= min))
+        .or_else(|| list.first())
+        .and_then(|i| i["url"].as_str().map(str::to_owned))
+}
+
+fn track_item(t: &Value) -> Option<Item> {
+    let uri = t["uri"].as_str()?;
+    let album = t["album"]["name"].as_str().unwrap_or("");
+    let artist = artists(t).unwrap_or_default();
+    let ms = t["duration_ms"].as_u64().unwrap_or(0);
+    Some(Item {
+        title: t["name"].as_str().unwrap_or("").into(),
+        subtitle: if album.is_empty() { artist } else { format!("{artist} · {album}") },
+        meta: fmt_time(ms),
+        art_url: pick_image(&t["album"]["images"], 64),
+        action: Action::Track {
+            uri: uri.into(),
+            context: t["album"]["uri"].as_str().map(str::to_owned),
+        },
+    })
+}
+
+pub fn fmt_time(ms: u64) -> String {
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}

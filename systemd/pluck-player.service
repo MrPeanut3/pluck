@@ -1,0 +1,12 @@
+[Unit]
+Description=Pluck player (librespot Spotify Connect device)
+After=pipewire-pulse.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/librespot --name pluck --device-type computer --backend pulseaudio --bitrate 320 --cache %h/.cache/pluck/librespot --initial-volume 70 --enable-volume-normalisation --quiet
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
