@@ -16,8 +16,12 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 |---|---|
 | type | search songs |
 | Up / Down, PgUp / PgDn | move |
-| Enter | play (keeps going through the album / playlist) |
-| Shift+Enter | add to queue |
+| Enter | play a song (keeps going through the album / playlist), open a playlist |
+| Right | open the selected playlist |
+| Ctrl+Enter | play the whole playlist (selected or open) |
+| Shift+Enter | add a song to the queue |
+| type (in a playlist) | filter its songs |
+| Esc / Left / Backspace | back out of a playlist (Esc closes at the top level) |
 | Tab | Recent / Playlists (when the search is empty) |
 | Ctrl+Space | play / pause |
 | Ctrl+Left / Ctrl+Right | previous / next |
