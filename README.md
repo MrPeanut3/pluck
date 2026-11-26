@@ -46,7 +46,7 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
    ```
 7. niri: bind a key to `pluck` and make it float:
    ```kdl
-   binds { Mod+Shift+M repeat=false { spawn "pluck"; } }
+   binds { Mod+U repeat=false { spawn "pluck"; } }
    window-rule {
        match app-id="^pluck$"
        open-floating true

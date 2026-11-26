@@ -164,6 +164,58 @@ impl Api {
         Ok(out)
     }
 
+    /// All songs of a playlist (or Liked Songs for "spotify:collection"), up to 2000.
+    pub fn playlist_tracks(&self, uri: &str) -> Result<Vec<Item>, String> {
+        let liked = uri == "spotify:collection";
+        let path = if liked {
+            "/me/tracks".to_string()
+        } else {
+            let id = uri.rsplit(':').next().unwrap_or("");
+            format!("/playlists/{id}/items")
+        };
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        while offset < 2000 {
+            let off = offset.to_string();
+            let v = self
+                .call("GET", &path, &[("limit", "50"), ("offset", &off)], None)
+                .map_err(|e| {
+                    if e.contains("(403)") || e.contains("(404)") {
+                        "Spotify only lets apps list songs of playlists you made or collaborate on. Ctrl+Enter still plays it.".to_string()
+                    } else {
+                        e
+                    }
+                })?;
+            let Some(v) = v else { break };
+            let page = v["items"].as_array().cloned().unwrap_or_default();
+            for entry in &page {
+                // `item` since Feb 2026, `track` before (and still for /me/tracks).
+                let t = if entry["item"].is_object() { &entry["item"] } else { &entry["track"] };
+                if t["is_local"].as_bool() == Some(true) || t["type"].as_str() == Some("episode") {
+                    continue;
+                }
+                if let Some(mut item) = track_item(t) {
+                    if let Action::Track { context, .. } = &mut item.action {
+                        *context = Some(uri.to_string());
+                    }
+                    out.push(item);
+                }
+            }
+            offset += page.len();
+            if page.is_empty() || v["next"].is_null() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Play a list of songs in order (used for Liked Songs, which has no playable context).
+    pub fn play_uris(&self, uris: &[String]) -> Result<(), String> {
+        let device = self.device_id()?;
+        self.call("PUT", "/me/player/play", &[("device_id", &device)], Some(json!({ "uris": uris })))
+            .map(|_| ())
+    }
+
     pub fn playback(&self) -> Result<Option<Playback>, String> {
         let Some(v) = self.call("GET", "/me/player", &[("additional_types", "episode")], None)?
         else {

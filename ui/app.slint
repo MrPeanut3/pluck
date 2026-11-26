@@ -28,6 +28,8 @@ global Icons {
     out property <string> pause: "M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z";
     out property <string> next: "M 5 4 L 15 12 L 5 20 Z M 19 5 L 19 19";
     out property <string> prev: "M 19 20 L 9 12 L 19 4 Z M 5 19 L 5 5";
+    out property <string> chevron-left: "M 15 18 L 9 12 L 15 6";
+    out property <string> chevron-right: "M 9 18 L 15 12 L 9 6";
     out property <string> music: "M 9 18 L 9 5 L 21 3 L 21 16 M 9 18 A 3 3 0 1 1 3 18 A 3 3 0 1 1 9 18 Z M 21 16 A 3 3 0 1 1 15 16 A 3 3 0 1 1 21 16 Z";
     out property <string> list-music: "M 21 15 L 21 6 M 21 15.5 A 2.5 2.5 0 1 1 16 15.5 A 2.5 2.5 0 1 1 21 15.5 Z M 12 12 L 3 12 M 16 6 L 3 6 M 12 18 L 3 18";
     out property <string> heart: "M 19 14 C 20.49 12.54 22 10.79 22 8.5 A 5.5 5.5 0 0 0 16.5 3 C 14.74 3 13.5 3.5 12 5 C 10.5 3.5 9.26 3 7.5 3 A 5.5 5.5 0 0 0 2 8.5 C 2 10.8 3.5 12.55 5 14 L 12 21 Z";
@@ -51,6 +53,7 @@ component IconButton inherits Rectangle {
     in property <length> size: 34px;
     in property <color> tint: Theme.text;
     in property <color> fill-color: transparent;
+    out property <bool> hovered: ta.has-hover;
     callback clicked;
     width: root.size;
     height: root.size;
@@ -128,14 +131,56 @@ component Pill inherits Rectangle {
     }
 }
 
+component PlayPill inherits Rectangle {
+    in property <color> accent;
+    callback clicked;
+    height: 26px;
+    width: row.preferred-width;
+    border-radius: 13px;
+    background: ta.pressed ? root.accent.darker(0.2) : ta.has-hover ? root.accent.brighter(0.1) : root.accent;
+    animate background { duration: 120ms; }
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                icon: Icons.play;
+                filled: true;
+                tint: Theme.bg;
+                width: 11px;
+                height: 11px;
+            }
+        }
+        Text {
+            text: "Play";
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.bg;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component RowItem inherits Rectangle {
     in property <Row> data;
     in property <bool> selected;
     in property <color> accent;
     callback clicked;
+    callback play-clicked;
     border-radius: 10px;
     background: root.selected ? root.accent.with-alpha(0.15) : ta.has-hover ? #ffffff08 : transparent;
     animate background { duration: 90ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 
     Rectangle {
         x: 0;
@@ -148,7 +193,7 @@ component RowItem inherits Rectangle {
 
     HorizontalLayout {
         padding-left: 10px;
-        padding-right: 14px;
+        padding-right: 8px;
         spacing: 12px;
         VerticalLayout {
             alignment: center;
@@ -197,10 +242,27 @@ component RowItem inherits Rectangle {
             font-size: 12px;
             vertical-alignment: center;
         }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        // Playlists: a play button (whole playlist) and a chevron (opens it).
+        if root.data.kind != 0: Rectangle {
+            width: 30px;
+            play := IconButton {
+                visible: root.selected || ta.has-hover || self.hovered;
+                icon: Icons.play;
+                size: 28px;
+                tint: Theme.bg;
+                fill-color: Theme.text;
+                clicked => { root.play-clicked(); }
+            }
+        }
+        if root.data.kind != 0: VerticalLayout {
+            alignment: center;
+            Icon {
+                icon: Icons.chevron-right;
+                tint: Theme.faint;
+                width: 16px;
+                height: 16px;
+            }
+        }
     }
 }
 
@@ -234,16 +296,37 @@ export component Popup inherits Window {
     in property <bool> loading;
     in-out property <string> query;
 
+    // Set while a playlist is open.
+    in property <string> view-title;
+    in property <string> view-meta;
+    property <bool> in-view: root.view-title != "";
+    property <int> selected-kind: root.rows[root.selected].kind;
+
     callback query-edited(string);
     callback activate(int, bool);
+    callback play-context(int);
+    callback back();
+    callback visible-range(int, int);
     callback toggle-play();
     callback skip(bool);
     callback switch-tab(int);
     callback dismiss();
 
+    // Only the rows on screen exist, so long playlists stay cheap.
+    property <int> first-visible: Math.max(0, Math.floor(-flick.content-y / Theme.row-h) - 2);
+    property <int> visible-count: Math.ceil(flick.height / Theme.row-h) + 4;
+    changed first-visible => {
+        root.visible-range(root.first-visible, root.visible-count);
+    }
+
     public function reset-scroll() {
         flick.content-y = 0;
         root.selected = 0;
+    }
+
+    public function select-index(i: int) {
+        root.selected = 0;
+        root.move(i);
     }
 
     function move(delta: int) {
@@ -274,7 +357,11 @@ export component Popup inherits Window {
     keys := FocusScope {
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
-                root.dismiss();
+                if (root.in-view) {
+                    root.back();
+                } else {
+                    root.dismiss();
+                }
                 return accept;
             }
             if (event.text == Key.DownArrow) {
@@ -294,11 +381,23 @@ export component Popup inherits Window {
                 return accept;
             }
             if (event.text == Key.Return) {
-                root.activate(root.selected, event.modifiers.shift);
+                if (event.modifiers.control) {
+                    root.play-context(root.selected);
+                } else {
+                    root.activate(root.selected, event.modifiers.shift);
+                }
+                return accept;
+            }
+            if (root.query == "" && !root.in-view && root.selected-kind != 0 && event.text == Key.RightArrow) {
+                root.activate(root.selected, false);
+                return accept;
+            }
+            if (root.query == "" && root.in-view && (event.text == Key.LeftArrow || event.text == Key.Backspace)) {
+                root.back();
                 return accept;
             }
             if (event.text == Key.Tab || event.text == Key.Backtab) {
-                if (root.query == "") {
+                if (root.query == "" && !root.in-view) {
                     root.switch-tab(root.tab == 0 ? 1 : 0);
                 }
                 return accept;
@@ -349,9 +448,10 @@ export component Popup inherits Window {
                             x: 0;
                             width: parent.width;
                             visible: root.query == "";
-                            text: "Search songs, artists, albums";
+                            text: root.in-view ? "Filter " + root.view-title : "Search songs, artists, albums";
                             color: Theme.faint;
                             font-size: 17px;
+                            overflow: elide;
                             vertical-alignment: center;
                         }
                         search := TextInput {
@@ -477,31 +577,51 @@ export component Popup inherits Window {
             HorizontalLayout {
                 height: 26px;
                 spacing: 4px;
-                if root.query == "": Pill {
+                if !root.in-view && root.query == "": Pill {
                     label: "Recent";
                     active: root.tab == 0;
                     accent: root.accent;
                     clicked => { root.switch-tab(0); }
                 }
-                if root.query == "": Pill {
+                if !root.in-view && root.query == "": Pill {
                     label: "Playlists";
                     active: root.tab == 1;
                     accent: root.accent;
                     clicked => { root.switch-tab(1); }
                 }
-                if root.query != "": Text {
+                if !root.in-view && root.query != "": Text {
                     text: "Songs";
                     font-size: 12px;
                     font-weight: 600;
                     color: Theme.dim;
                     vertical-alignment: center;
                 }
-                Rectangle { horizontal-stretch: 1; }
+                if root.in-view: IconButton {
+                    icon: Icons.chevron-left;
+                    filled: false;
+                    size: 34px;
+                    tint: Theme.dim;
+                    clicked => { root.back(); }
+                }
+                if root.in-view: Text {
+                    horizontal-stretch: 1;
+                    text: root.view-meta == "" ? root.view-title : root.view-title + "  ·  " + root.view-meta;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if !root.in-view: Rectangle { horizontal-stretch: 1; }
                 if root.loading: Text {
                     text: "Loading…";
                     font-size: 11px;
                     color: Theme.faint;
                     vertical-alignment: center;
+                }
+                if root.in-view: PlayPill {
+                    accent: root.accent;
+                    clicked => { root.play-context(-1); }
                 }
             }
 
@@ -510,16 +630,21 @@ export component Popup inherits Window {
                 vertical-stretch: 1;
                 flick := Flickable {
                     content-height: root.rows.length * Theme.row-h;
-                    for row[i] in root.rows: RowItem {
-                        y: i * Theme.row-h;
+                    for k in Math.min(root.visible-count, Math.max(0, root.rows.length - root.first-visible)): RowItem {
+                        property <int> idx: root.first-visible + k;
+                        y: self.idx * Theme.row-h;
                         width: flick.width;
                         height: Theme.row-h;
-                        data: row;
-                        selected: i == root.selected;
+                        data: root.rows[self.idx];
+                        selected: self.idx == root.selected;
                         accent: root.accent;
                         clicked => {
-                            root.selected = i;
-                            root.activate(i, false);
+                            root.selected = self.idx;
+                            root.activate(self.idx, false);
+                        }
+                        play-clicked => {
+                            root.selected = self.idx;
+                            root.play-context(self.idx);
                         }
                     }
                 }
@@ -538,10 +663,17 @@ export component Popup inherits Window {
             HorizontalLayout {
                 height: 22px;
                 spacing: 16px;
-                Hint { key: "Enter"; label: "Play"; }
-                Hint { key: "Shift Enter"; label: "Queue"; }
-                Hint { key: "Tab"; label: "Recent / Playlists"; }
-                Hint { key: "Ctrl Space"; label: "Pause"; }
+                Hint {
+                    key: "Enter";
+                    label: root.selected-kind == 0 ? "Play" : "Open";
+                }
+                if root.selected-kind != 0 || root.in-view: Hint {
+                    key: "Ctrl Enter";
+                    label: root.in-view ? "Play all" : "Play";
+                }
+                if root.selected-kind == 0: Hint { key: "Shift Enter"; label: "Queue"; }
+                if root.in-view: Hint { key: "Esc"; label: "Back"; }
+                if !root.in-view: Hint { key: "Tab"; label: "Recent / Playlists"; }
                 Rectangle { horizontal-stretch: 1; }
                 if root.status != "" && root.rows.length > 0: Text {
                     text: root.status;

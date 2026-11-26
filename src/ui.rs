@@ -5,7 +5,7 @@ use crate::{Popup, Row};
 use image::RgbaImage;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,12 +13,30 @@ use std::time::Duration;
 
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
+const LIKED: &str = "spotify:collection";
+/// Rows we fetch covers for right after a list appears (about one screen).
+const FIRST_SCREEN: usize = 14;
+
 /// Bumped every time the list changes, so late results for an old list are dropped.
 static LIST_GEN: AtomicU64 = AtomicU64::new(0);
 static ART_CACHE: OnceLock<Mutex<HashMap<String, Pixels>>> = OnceLock::new();
 
+/// An opened playlist.
+struct View {
+    uri: String,
+    /// All its songs (the list may show a filtered part of them).
+    items: Vec<Item>,
+    /// What was on screen before opening it, to restore on Back.
+    prev_items: Vec<Item>,
+    prev_selected: i32,
+}
+
 thread_local! {
-    static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+    /// What the list shows right now, row for row.
+    static SHOWN: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) };
+    static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
+    /// Rows whose cover was already asked for in the current list.
+    static ART_ASKED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     static PROGRESS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
@@ -26,22 +44,18 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
     let ui = Popup::new()?;
     // Needs the backend to exist, and must happen before the window is shown.
     let _ = slint::set_xdg_app_id("pluck");
+    ui.on_dismiss(|| {
+        let _ = slint::quit_event_loop();
+    });
     let api = match api {
         Ok(api) => api,
         Err(msg) => {
             ui.set_status(msg.into());
-            ui.on_dismiss(|| {
-                let _ = slint::quit_event_loop();
-            });
             return ui.run();
         }
     };
 
-    ui.on_dismiss(|| {
-        let _ = slint::quit_event_loop();
-    });
-
-    // Search as you type (debounced); empty query shows the current tab.
+    // Typing: filters an open playlist locally, otherwise searches Spotify (debounced).
     {
         let weak = ui.as_weak();
         let api = api.clone();
@@ -49,6 +63,11 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             let generation = LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
             let text = text.trim().to_string();
             let Some(ui) = weak.upgrade() else { return };
+            let filtered = VIEW.with(|v| v.borrow().as_ref().map(|v| filter(&v.items, &text)));
+            if let Some(items) = filtered {
+                show_items_now(&ui, generation, items);
+                return;
+            }
             if text.is_empty() {
                 load_tab(&ui, &api, ui.get_tab());
                 return;
@@ -80,36 +99,72 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Enter / click: play a song, open a playlist. Shift: queue a song.
     {
         let weak = ui.as_weak();
         let api = api.clone();
         ui.on_activate(move |index, queue| {
-            let Some(action) =
-                ACTIONS.with(|a| a.borrow().get(index.max(0) as usize).cloned())
-            else {
-                return;
-            };
-            let weak = weak.clone();
-            let api = api.clone();
-            set_loading(&weak, true);
-            std::thread::spawn(move || {
-                let result = match (&action, queue) {
-                    (Action::Track { uri, .. }, true) => api.queue(uri).map(|_| "Added to queue"),
-                    (Action::Context(_), true) => Err("Only songs can be queued.".into()),
-                    _ => api.play(&action).map(|_| ""),
-                };
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_loading(false);
-                    match result {
-                        // Picked a song: done, get out of the way.
-                        Ok("") => {
-                            let _ = slint::quit_event_loop();
-                        }
-                        Ok(msg) => ui.set_status(msg.into()),
-                        Err(e) => ui.set_status(e.into()),
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(item) = shown(index) else { return };
+            match (&item.action, queue) {
+                (Action::Context(uri), false) => open_view(&ui, &api, uri.clone(), item.title.clone()),
+                (Action::Context(_), true) => ui.set_status("Only songs can be queued.".into()),
+                (Action::Track { uri, .. }, true) => {
+                    let uri = uri.clone();
+                    run_action(&weak, &api, false, move |api| api.queue(&uri).map(|_| "Added to queue"));
+                }
+                (Action::Track { .. }, false) => {
+                    let in_liked = VIEW.with(|v| v.borrow().as_ref().is_some_and(|v| v.uri == LIKED));
+                    if in_liked {
+                        // Liked Songs can't be a play context: play from this song onwards.
+                        let uris = SHOWN.with(|s| track_uris(&s.borrow()[index as usize..]));
+                        run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
+                    } else {
+                        let action = item.action.clone();
+                        run_action(&weak, &api, true, move |api| api.play(&action).map(|_| ""));
                     }
-                });
-            });
+                }
+            }
+        });
+    }
+
+    // Ctrl+Enter / play buttons: play a whole playlist (-1 = the open one).
+    {
+        let weak = ui.as_weak();
+        let api = api.clone();
+        ui.on_play_context(move |index| {
+            let open = VIEW.with(|v| v.borrow().as_ref().map(|v| (v.uri.clone(), track_uris(&v.items))));
+            let action = match (open, shown(index)) {
+                (Some((uri, uris)), _) if uri == LIKED => {
+                    return run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
+                }
+                (Some((uri, _)), _) => Action::Context(uri),
+                (None, Some(item)) => item.action,
+                (None, None) => return,
+            };
+            run_action(&weak, &api, true, move |api| api.play(&action).map(|_| ""));
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        ui.on_back(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(view) = VIEW.with(|v| v.borrow_mut().take()) else { return };
+            let generation = LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            ui.set_view_title("".into());
+            ui.set_view_meta("".into());
+            ui.set_query("".into());
+            show_items_now(&ui, generation, view.prev_items);
+            ui.invoke_select_index(view.prev_selected);
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        ui.on_visible_range(move |first, count| {
+            let Some(ui) = weak.upgrade() else { return };
+            request_art(&ui, LIST_GEN.load(Ordering::SeqCst), first.max(0) as usize, count.max(0) as usize);
         });
     }
 
@@ -177,6 +232,106 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
     ui.run()
 }
 
+fn shown(index: i32) -> Option<Item> {
+    SHOWN.with(|s| s.borrow().get(usize::try_from(index).ok()?).cloned())
+}
+
+fn track_uris(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|i| match &i.action {
+            Action::Track { uri, .. } => Some(uri.clone()),
+            Action::Context(_) => None,
+        })
+        .take(100)
+        .collect()
+}
+
+fn filter(items: &[Item], text: &str) -> Vec<Item> {
+    if text.is_empty() {
+        return items.to_vec();
+    }
+    let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    items
+        .iter()
+        .filter(|i| {
+            let hay = format!("{} {}", i.title, i.subtitle).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Runs a Spotify call off the UI thread. `close_on_ok` closes the popup when it works
+/// (a song was picked); otherwise a non-empty message is shown.
+fn run_action(
+    weak: &slint::Weak<Popup>,
+    api: &Arc<Api>,
+    close_on_ok: bool,
+    f: impl FnOnce(&Api) -> Result<&'static str, String> + Send + 'static,
+) {
+    let weak = weak.clone();
+    let api = api.clone();
+    set_loading(&weak, true);
+    std::thread::spawn(move || {
+        let result = f(&api);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_loading(false);
+            match result {
+                Ok(_) if close_on_ok => {
+                    let _ = slint::quit_event_loop();
+                }
+                Ok(msg) => ui.set_status(msg.into()),
+                Err(e) => ui.set_status(e.into()),
+            }
+        });
+    });
+}
+
+fn open_view(ui: &Popup, api: &Arc<Api>, uri: String, title: String) {
+    let generation = LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let prev_items = SHOWN.with(|s| s.borrow().clone());
+    VIEW.with(|v| {
+        *v.borrow_mut() = Some(View {
+            uri: uri.clone(),
+            items: Vec::new(),
+            prev_items,
+            prev_selected: ui.get_selected(),
+        })
+    });
+    ui.set_view_title(title.into());
+    ui.set_view_meta("".into());
+    ui.set_query("".into());
+    ui.set_status("".into());
+    ui.set_rows(ModelRc::new(VecModel::<Row>::default()));
+    SHOWN.with(|s| s.borrow_mut().clear());
+    ui.set_loading(true);
+
+    let weak = ui.as_weak();
+    let api = api.clone();
+    std::thread::spawn(move || {
+        let result = api.playlist_tracks(&uri);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if LIST_GEN.load(Ordering::SeqCst) != generation {
+                return; // went back or typed meanwhile
+            }
+            ui.set_loading(false);
+            match result {
+                Ok(items) => {
+                    ui.set_view_meta(format!("{} songs", items.len()).into());
+                    VIEW.with(|v| {
+                        if let Some(v) = v.borrow_mut().as_mut() {
+                            v.items = items.clone();
+                        }
+                    });
+                    show_items_now(&ui, generation, items);
+                }
+                Err(e) => ui.set_status(e.into()),
+            }
+        });
+    });
+}
+
 fn load_tab(ui: &Popup, api: &Arc<Api>, tab: i32) {
     let generation = LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     ui.set_loading(true);
@@ -192,45 +347,49 @@ fn set_loading(weak: &slint::Weak<Popup>, on: bool) {
     let _ = weak.upgrade_in_event_loop(move |ui| ui.set_loading(on));
 }
 
+/// From a worker thread: show results (or the error) if the list hasn't moved on.
 fn show_items(weak: &slint::Weak<Popup>, generation: u64, result: Result<Vec<Item>, String>) {
-    let items = match result {
-        Ok(items) => items,
-        Err(e) => {
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                ui.set_loading(false);
-                ui.set_status(e.into());
-            });
-            return;
-        }
-    };
-    let urls: Vec<Option<String>> = items.iter().map(|i| i.art_url.clone()).collect();
     let _ = weak.upgrade_in_event_loop(move |ui| {
         if LIST_GEN.load(Ordering::SeqCst) != generation {
             return;
         }
-        let rows: Vec<Row> = items
-            .iter()
-            .map(|i| Row {
+        match result {
+            Ok(items) => show_items_now(&ui, generation, items),
+            Err(e) => {
+                ui.set_loading(false);
+                ui.set_status(e.into());
+            }
+        }
+    });
+}
+
+fn show_items_now(ui: &Popup, generation: u64, items: Vec<Item>) {
+    let rows: Vec<Row> = items
+        .iter()
+        .map(|i| {
+            let art = cached_art(i.art_url.as_deref());
+            Row {
                 title: i.title.as_str().into(),
                 subtitle: i.subtitle.as_str().into(),
                 meta: i.meta.as_str().into(),
-                art: cached_art(i.art_url.as_deref()).map(|p| Image::from_rgba8(p)).unwrap_or_default(),
-                has_art: cached_art(i.art_url.as_deref()).is_some(),
+                has_art: art.is_some(),
+                art: art.map(Image::from_rgba8).unwrap_or_default(),
                 kind: match &i.action {
                     Action::Track { .. } => 0,
-                    Action::Context(c) if c == "spotify:collection" => 2,
+                    Action::Context(c) if c == LIKED => 2,
                     Action::Context(_) => 1,
                 },
-            })
-            .collect();
-        let empty = rows.is_empty();
-        ACTIONS.with(|a| *a.borrow_mut() = items.into_iter().map(|i| i.action).collect());
-        ui.set_rows(ModelRc::new(VecModel::from(rows)));
-        ui.invoke_reset_scroll();
-        ui.set_loading(false);
-        ui.set_status(if empty { "Nothing here.".into() } else { "".into() });
-    });
-    load_row_art(weak.clone(), generation, urls);
+            }
+        })
+        .collect();
+    let empty = rows.is_empty();
+    SHOWN.with(|s| *s.borrow_mut() = items);
+    ART_ASKED.with(|a| a.borrow_mut().clear());
+    ui.set_rows(ModelRc::new(VecModel::from(rows)));
+    ui.invoke_reset_scroll();
+    ui.set_loading(false);
+    ui.set_status(if empty { "Nothing here.".into() } else { "".into() });
+    request_art(ui, generation, 0, FIRST_SCREEN);
 }
 
 fn cached_art(url: Option<&str>) -> Option<Pixels> {
@@ -238,42 +397,78 @@ fn cached_art(url: Option<&str>) -> Option<Pixels> {
     cache.get(url?).cloned()
 }
 
+/// Ask for covers of rows `first..first+count` that aren't loaded or asked for yet.
+fn request_art(ui: &Popup, generation: u64, first: usize, count: usize) {
+    let wanted: Vec<(usize, String)> = SHOWN.with(|s| {
+        let s = s.borrow();
+        ART_ASKED.with(|asked| {
+            let mut asked = asked.borrow_mut();
+            (first..(first + count).min(s.len()))
+                .filter(|i| asked.insert(*i))
+                .filter_map(|i| Some((i, s[i].art_url.clone()?)))
+                .filter(|(_, url)| cached_art(Some(url)).is_none())
+                .collect()
+        })
+    });
+    if !wanted.is_empty() {
+        load_row_art(ui.as_weak(), generation, wanted);
+    }
+}
+
 /// Fetch row covers with a few worker threads, filling rows in as they arrive.
-fn load_row_art(weak: slint::Weak<Popup>, generation: u64, urls: Vec<Option<String>>) {
-    let urls = Arc::new(urls);
+fn load_row_art(weak: slint::Weak<Popup>, generation: u64, wanted: Vec<(usize, String)>) {
+    let wanted = Arc::new(wanted);
     let next = Arc::new(AtomicUsize::new(0));
-    for _ in 0..4 {
-        let (weak, urls, next) = (weak.clone(), urls.clone(), next.clone());
+    for _ in 0..wanted.len().min(4) {
+        let (weak, wanted, next) = (weak.clone(), wanted.clone(), next.clone());
         std::thread::spawn(move || {
             let agent = crate::spotify::agent();
             loop {
-                let i = next.fetch_add(1, Ordering::SeqCst);
-                if i >= urls.len() || LIST_GEN.load(Ordering::SeqCst) != generation {
+                let n = next.fetch_add(1, Ordering::SeqCst);
+                if n >= wanted.len() || LIST_GEN.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                let Some(url) = urls[i].as_deref() else { continue };
-                if cached_art(Some(url)).is_some() {
-                    continue;
-                }
-                let Some(img) = fetch_image(&agent, url) else { continue };
-                let pixels = to_pixels(&image::imageops::resize(
-                    &img,
-                    80,
-                    80,
-                    image::imageops::FilterType::Triangle,
-                ));
-                if let Ok(mut c) = ART_CACHE.get_or_init(Default::default).lock() {
-                    c.insert(url.to_string(), pixels.clone());
-                }
+                let (i, url) = &wanted[n];
+                let i = *i;
+                let pixels = match cached_art(Some(url)) {
+                    Some(p) => p,
+                    None => {
+                        let Some(img) = fetch_image(&agent, url) else { continue };
+                        let p = to_pixels(&image::imageops::resize(
+                            &img,
+                            80,
+                            80,
+                            image::imageops::FilterType::Triangle,
+                        ));
+                        if let Ok(mut c) = ART_CACHE.get_or_init(Default::default).lock() {
+                            c.insert(url.clone(), p.clone());
+                        }
+                        p
+                    }
+                };
+                let url = url.clone();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     if LIST_GEN.load(Ordering::SeqCst) != generation {
                         return;
                     }
+                    // Playlists repeat albums: fill every row with this cover.
                     let rows = ui.get_rows();
-                    if let Some(mut row) = rows.row_data(i) {
-                        row.art = Image::from_rgba8(pixels);
-                        row.has_art = true;
-                        rows.set_row_data(i, row);
+                    let same: Vec<usize> = SHOWN.with(|s| {
+                        s.borrow()
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, it)| it.art_url.as_deref() == Some(url.as_str()))
+                            .map(|(j, _)| j)
+                            .collect()
+                    });
+                    for j in same.into_iter().chain(std::iter::once(i)) {
+                        if let Some(mut row) = rows.row_data(j)
+                            && !row.has_art
+                        {
+                            row.art = Image::from_rgba8(pixels.clone());
+                            row.has_art = true;
+                            rows.set_row_data(j, row);
+                        }
                     }
                 });
             }
