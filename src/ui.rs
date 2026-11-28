@@ -471,6 +471,48 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Shuffle and repeat (the tab under the bar): shown at once, put back if Spotify says no.
+    {
+        let weak = ui.as_weak();
+        let api = api.clone();
+        ui.on_toggle_shuffle(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let on = !ui.get_np_shuffle();
+            ui.set_np_shuffle(on);
+            let weak = weak.clone();
+            let api = api.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = api.set_shuffle(on) {
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_np_shuffle(!on);
+                        ui.set_status(e.into());
+                    });
+                }
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let api = api.clone();
+        ui.on_cycle_repeat(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let before = ui.get_np_repeat();
+            let next = (before + 1) % 3;
+            ui.set_np_repeat(next);
+            let weak = weak.clone();
+            let api = api.clone();
+            std::thread::spawn(move || {
+                let mode = ["off", "context", "track"][next as usize];
+                if let Err(e) = api.set_repeat(mode) {
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_np_repeat(before);
+                        ui.set_status(e.into());
+                    });
+                }
+            });
+        });
+    }
+
     {
         let weak = ui.as_weak();
         let api = api.clone();
@@ -1423,6 +1465,12 @@ fn show_playback(
     ui.set_np_title(pb.title.into());
     ui.set_np_artist(pb.artist.into());
     ui.set_np_playing(pb.is_playing);
+    ui.set_np_shuffle(pb.shuffle);
+    ui.set_np_repeat(match pb.repeat.as_str() {
+        "context" => 1,
+        "track" => 2,
+        _ => 0,
+    });
     ui.set_np_has_volume(pb.volume.is_some());
     ui.set_np_volume(pb.volume.map(i32::from).unwrap_or(0));
     ui.set_has_np_art(art.is_some());

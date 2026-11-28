@@ -59,6 +59,9 @@ pub struct Playback {
     pub duration_ms: u64,
     /// None when the device can't change volume.
     pub volume: Option<u8>,
+    pub shuffle: bool,
+    /// "off", "context" (the playlist / album) or "track".
+    pub repeat: String,
 }
 
 pub fn agent() -> ureq::Agent {
@@ -420,6 +423,8 @@ impl Api {
                 .then(|| v["device"]["volume_percent"].as_u64())
                 .flatten()
                 .map(|p| p.min(100) as u8),
+            shuffle: v["shuffle_state"].as_bool().unwrap_or(false),
+            repeat: v["repeat_state"].as_str().unwrap_or("off").into(),
         }))
     }
 
@@ -515,6 +520,18 @@ impl Api {
         } else {
             self.call("PUT", "/me/player/pause", &[], None).map(|_| ())
         }
+    }
+
+    pub fn set_shuffle(&self, on: bool) -> Result<(), String> {
+        let state = if on { "true" } else { "false" };
+        self.call("PUT", "/me/player/shuffle", &[("state", state)], None)
+            .map(|_| ())
+    }
+
+    /// `mode`: "off", "context" or "track".
+    pub fn set_repeat(&self, mode: &str) -> Result<(), String> {
+        self.call("PUT", "/me/player/repeat", &[("state", mode)], None)
+            .map(|_| ())
     }
 
     pub fn skip(&self, forward: bool) -> Result<(), String> {
