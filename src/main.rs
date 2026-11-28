@@ -85,7 +85,11 @@ fn raw_api() -> Result<(), String> {
     };
     let api = spotify::Api::new(Config::load()?)?;
     let v = api.raw(method, path, &query, body)?;
-    println!("{}", v.map(|v| serde_json::to_string_pretty(&v).unwrap_or_default()).unwrap_or_default());
+    println!(
+        "{}",
+        v.map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
+            .unwrap_or_default()
+    );
     Ok(())
 }
 

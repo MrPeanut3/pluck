@@ -40,7 +40,8 @@ impl Settings {
         let dir = config_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("can't save settings: {e}"))?;
         let text = serde_json::to_string_pretty(self).unwrap_or_default();
-        std::fs::write(dir.join("settings.json"), text).map_err(|e| format!("can't save settings: {e}"))
+        std::fs::write(dir.join("settings.json"), text)
+            .map_err(|e| format!("can't save settings: {e}"))
     }
 
     /// Source to show when Pluck opens: 0 Recent, 1 Playlists, 2 Liked (the dock's order).
@@ -93,12 +94,18 @@ mod tests {
             s.step("open_on");
             seen.push(s.open_on_label());
         }
-        assert_eq!(seen, ["Recent", "Playlists", "Liked", "Last used", "Recent"]);
+        assert_eq!(
+            seen,
+            ["Recent", "Playlists", "Liked", "Last used", "Recent"]
+        );
     }
 
     #[test]
     fn start_source_follows_open_on() {
-        let mut s = Settings { open_on: "liked".into(), ..Settings::default() };
+        let mut s = Settings {
+            open_on: "liked".into(),
+            ..Settings::default()
+        };
         assert_eq!(s.start_source(), 2);
         s.open_on = "last".into();
         s.last_source = 1;

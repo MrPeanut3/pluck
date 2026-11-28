@@ -191,18 +191,24 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             let Some(item) = shown(index) else { return };
             match (&item.action, queue) {
-                (Action::Context(uri), false) => open_view(&ui, &api, uri.clone(), item.title.clone()),
+                (Action::Context(uri), false) => {
+                    open_view(&ui, &api, uri.clone(), item.title.clone())
+                }
                 (Action::Context(_), true) => ui.set_status("Only songs can be queued.".into()),
                 (Action::QueueSkip(_), _) => {}
                 (Action::Track { uri, .. }, true) => {
                     let uri = uri.clone();
-                    run_action(&weak, &api, false, move |api| api.queue(&uri).map(|_| "Added to queue"));
+                    run_action(&weak, &api, false, move |api| {
+                        api.queue(&uri).map(|_| "Added to queue")
+                    });
                 }
                 (Action::Track { .. }, false) => {
                     if in_liked(&ui) {
                         // Liked Songs can't be a play context: play from this song onwards.
                         let uris = SHOWN.with(|s| track_uris(&s.borrow()[index as usize..]));
-                        run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
+                        run_action(&weak, &api, true, move |api| {
+                            api.play_uris(&uris).map(|_| "")
+                        });
                     } else {
                         let action = item.action.clone();
                         run_action(&weak, &api, true, move |api| api.play(&action).map(|_| ""));
@@ -221,15 +227,31 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             if top_uri().is_none() && in_liked(&ui) {
                 // The Liked source: play all of it, in order.
                 let uris = SHOWN.with(|s| track_uris(&s.borrow()));
-                return run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
+                return run_action(&weak, &api, true, move |api| {
+                    api.play_uris(&uris).map(|_| "")
+                });
             }
-            let open = VIEWS.with(|v| v.borrow().last().map(|v| (v.uri.clone(), track_uris(&v.items))));
+            let open = VIEWS.with(|v| {
+                v.borrow()
+                    .last()
+                    .map(|v| (v.uri.clone(), track_uris(&v.items)))
+            });
             let action = match (open, shown(index)) {
                 (Some((uri, uris)), _) if uri == LIKED => {
-                    return run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
+                    return run_action(&weak, &api, true, move |api| {
+                        api.play_uris(&uris).map(|_| "")
+                    });
                 }
                 (Some((uri, _)), _) => Action::Context(uri),
-                (None, Some(item @ Item { action: Action::Context(_), .. })) => item.action,
+                (
+                    None,
+                    Some(
+                        item @ Item {
+                            action: Action::Context(_),
+                            ..
+                        },
+                    ),
+                ) => item.action,
                 (None, _) => return,
             };
             run_action(&weak, &api, true, move |api| api.play(&action).map(|_| ""));
@@ -240,10 +262,15 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_back(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(view) = VIEWS.with(|v| v.borrow_mut().pop()) else { return };
+            let Some(view) = VIEWS.with(|v| v.borrow_mut().pop()) else {
+                return;
+            };
             let generation = LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
             let (title, meta) = VIEWS.with(|v| {
-                v.borrow().last().map(|v| (v.title.clone(), v.meta.clone())).unwrap_or_default()
+                v.borrow()
+                    .last()
+                    .map(|v| (v.title.clone(), v.meta.clone()))
+                    .unwrap_or_default()
             });
             ui.set_view_title(title.into());
             ui.set_view_meta(meta.into());
@@ -273,7 +300,9 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         let api = api.clone();
         ui.on_menu_activate(move |index| {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(action) = MENU.with(|m| m.borrow().get(index as usize).cloned()) else { return };
+            let Some(action) = MENU.with(|m| m.borrow().get(index as usize).cloned()) else {
+                return;
+            };
             menu_activate(&ui, &api, index, action);
         });
     }
@@ -315,7 +344,12 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_visible_range(move |first, count| {
             let Some(ui) = weak.upgrade() else { return };
-            request_art(&ui, LIST_GEN.load(Ordering::SeqCst), first.max(0) as usize, count.max(0) as usize);
+            request_art(
+                &ui,
+                LIST_GEN.load(Ordering::SeqCst),
+                first.max(0) as usize,
+                count.max(0) as usize,
+            );
         });
     }
 
@@ -361,16 +395,20 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
     let timer = slint::Timer::default();
     {
         let weak = ui.as_weak();
-        timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
-            let Some(ui) = weak.upgrade() else { return };
-            if !ui.get_np_playing() {
-                return;
-            }
-            let (pos, dur) = PROGRESS.get();
-            let pos = (pos + 1000).min(dur);
-            PROGRESS.set((pos, dur));
-            show_progress(&ui, pos, dur);
-        });
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(1),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if !ui.get_np_playing() {
+                    return;
+                }
+                let (pos, dur) = PROGRESS.get();
+                let pos = (pos + 1000).min(dur);
+                PROGRESS.set((pos, dur));
+                show_progress(&ui, pos, dur);
+            },
+        );
     }
 
     let start = PREFS.with(|p| p.borrow().start_source());
@@ -478,11 +516,22 @@ fn open_menu(ui: &Popup, api: &Arc<Api>, name: &str) {
 }
 
 fn count(n: usize, noun: &str) -> String {
-    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
 }
 
 fn action_row(icon: &str, title: &str, on: bool, chevron: bool) -> MenuRow {
-    MenuRow { kind: 0, icon: icon.into(), title: title.into(), on, chevron, ..Default::default() }
+    MenuRow {
+        kind: 0,
+        icon: icon.into(),
+        title: title.into(),
+        on,
+        chevron,
+        ..Default::default()
+    }
 }
 
 fn song_row(i: &Item) -> MenuRow {
@@ -513,7 +562,11 @@ fn set_menu_rows(ui: &Popup, rows: Vec<(MenuRow, MenuAction)>) {
 fn show_song_rows(ui: &Popup, generation: u64, rows: Vec<(MenuRow, MenuAction)>, items: &[Item]) {
     let empty = rows.is_empty();
     set_menu_rows(ui, rows);
-    ui.set_menu_status(if empty { "Nothing here.".into() } else { "".into() });
+    ui.set_menu_status(if empty {
+        "Nothing here.".into()
+    } else {
+        "".into()
+    });
     let wanted: Vec<(usize, String)> = items
         .iter()
         .enumerate()
@@ -536,25 +589,41 @@ fn show_song_menu(ui: &Popup) {
     ui.set_menu_status("".into());
     let liked = NOW_LIKED.get() == Some(true);
     let mut rows = vec![
-        (action_row("heart", if liked { "Liked" } else { "Like" }, liked, false), MenuAction::Like),
-        (action_row("list-music", "Add to playlist", false, true), MenuAction::PickPlaylist),
+        (
+            action_row("heart", if liked { "Liked" } else { "Like" }, liked, false),
+            MenuAction::Like,
+        ),
+        (
+            action_row("list-music", "Add to playlist", false, true),
+            MenuAction::PickPlaylist,
+        ),
     ];
     if let Some((uri, name)) = now.album {
-        rows.push((action_row("disc", "Go to album", false, false), MenuAction::Open(uri, name)));
+        rows.push((
+            action_row("disc", "Go to album", false, false),
+            MenuAction::Open(uri, name),
+        ));
     }
     if let Some((uri, name)) = now.artist_link {
-        rows.push((action_row("user", "Go to artist", false, false), MenuAction::Open(uri, name)));
+        rows.push((
+            action_row("user", "Go to artist", false, false),
+            MenuAction::Open(uri, name),
+        ));
     }
     set_menu_rows(ui, rows);
 }
 
 /// Asks Spotify whether the playing song is liked, then updates the Like row.
 fn check_liked(ui: &Popup, api: &Arc<Api>, generation: u64) {
-    let Some(uri) = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone())) else { return };
+    let Some(uri) = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone())) else {
+        return;
+    };
     let weak = ui.as_weak();
     let api = api.clone();
     std::thread::spawn(move || {
-        let Ok(liked) = api.is_liked(&uri) else { return };
+        let Ok(liked) = api.is_liked(&uri) else {
+            return;
+        };
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let same = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone())) == Some(uri);
             if same {
@@ -572,12 +641,21 @@ fn show_settings_menu(ui: &Popup) {
         let p = p.borrow();
         let row = |title: &str, value: String, key: &'static str| {
             (
-                MenuRow { kind: 2, title: title.into(), value: value.into(), ..Default::default() },
+                MenuRow {
+                    kind: 2,
+                    title: title.into(),
+                    value: value.into(),
+                    ..Default::default()
+                },
                 MenuAction::Setting(key),
             )
         };
         vec![
-            row("Close after picking", if p.close_after_pick { "On" } else { "Off" }.into(), "close"),
+            row(
+                "Close after picking",
+                if p.close_after_pick { "On" } else { "Off" }.into(),
+                "close",
+            ),
             row("Open on", p.open_on_label().into(), "open_on"),
             row("Volume step", format!("{}%", p.volume_step), "volume_step"),
         ]
@@ -599,7 +677,12 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
                 let result = api.set_liked(&uri, like);
                 let _ = weak.upgrade_in_event_loop(move |ui| match result {
                     Ok(()) => ui.set_status(
-                        if like { "Added to Liked Songs" } else { "Removed from Liked Songs" }.into(),
+                        if like {
+                            "Added to Liked Songs"
+                        } else {
+                            "Removed from Liked Songs"
+                        }
+                        .into(),
                     ),
                     Err(e) => {
                         NOW_LIKED.set(Some(!like));
@@ -635,9 +718,10 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
                             let rows = items
                                 .iter()
                                 .filter_map(|i| match &i.action {
-                                    Action::Context(uri) => {
-                                        Some((song_row(i), MenuAction::AddTo(uri.clone(), i.title.clone())))
-                                    }
+                                    Action::Context(uri) => Some((
+                                        song_row(i),
+                                        MenuAction::AddTo(uri.clone(), i.title.clone()),
+                                    )),
                                     _ => None,
                                 })
                                 .collect();
@@ -713,7 +797,9 @@ fn load_menu_art(weak: slint::Weak<Popup>, generation: u64, wanted: Vec<(usize, 
                 }
                 let (i, url) = &wanted[n];
                 let i = *i;
-                let Some(pixels) = row_art(&agent, url) else { continue };
+                let Some(pixels) = row_art(&agent, url) else {
+                    continue;
+                };
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     if MENU_GEN.load(Ordering::SeqCst) != generation {
                         return;
@@ -736,7 +822,12 @@ fn row_art(agent: &ureq::Agent, url: &str) -> Option<Pixels> {
         return Some(p);
     }
     let img = fetch_image(agent, url)?;
-    let p = to_pixels(&image::imageops::resize(&img, 80, 80, image::imageops::FilterType::Triangle));
+    let p = to_pixels(&image::imageops::resize(
+        &img,
+        80,
+        80,
+        image::imageops::FilterType::Triangle,
+    ));
     if let Ok(mut c) = ART_CACHE.get_or_init(Default::default).lock() {
         c.insert(url.to_string(), p.clone());
     }
@@ -785,7 +876,11 @@ fn filter(items: &[Item], text: &str) -> Vec<Item> {
     if text.is_empty() {
         return items.to_vec();
     }
-    let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
     items
         .iter()
         .filter(|i| {
@@ -948,7 +1043,11 @@ fn show_items_now(ui: &Popup, generation: u64, items: Vec<Item>) {
     ui.set_rows(ModelRc::new(VecModel::from(rows)));
     ui.invoke_reset_scroll();
     ui.set_loading(false);
-    ui.set_status(if empty { "Nothing here.".into() } else { "".into() });
+    ui.set_status(if empty {
+        "Nothing here.".into()
+    } else {
+        "".into()
+    });
     request_art(ui, generation, 0, FIRST_SCREEN);
 }
 
@@ -990,7 +1089,9 @@ fn load_row_art(weak: slint::Weak<Popup>, generation: u64, wanted: Vec<(usize, S
                 }
                 let (i, url) = &wanted[n];
                 let i = *i;
-                let Some(pixels) = row_art(&agent, url) else { continue };
+                let Some(pixels) = row_art(&agent, url) else {
+                    continue;
+                };
                 let url = url.clone();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     if LIST_GEN.load(Ordering::SeqCst) != generation {
@@ -1036,9 +1137,17 @@ fn refresh_playback(weak: &slint::Weak<Popup>, api: &Api) {
         });
         return;
     };
-    let cover = pb.art_url.as_deref().and_then(|u| fetch_image(&crate::spotify::agent(), u));
+    let cover = pb
+        .art_url
+        .as_deref()
+        .and_then(|u| fetch_image(&crate::spotify::agent(), u));
     let art = cover.as_ref().map(|c| {
-        to_pixels(&image::imageops::resize(c, 112, 112, image::imageops::FilterType::Triangle))
+        to_pixels(&image::imageops::resize(
+            c,
+            112,
+            112,
+            image::imageops::FilterType::Triangle,
+        ))
     });
     let glow = cover.as_ref().map(make_glow);
     let accent = cover.as_ref().and_then(accent_color);
@@ -1087,14 +1196,21 @@ fn show_playback(
 }
 
 fn show_progress(ui: &Popup, pos: u64, dur: u64) {
-    ui.set_np_progress(if dur > 0 { pos as f32 / dur as f32 } else { 0.0 });
+    ui.set_np_progress(if dur > 0 {
+        pos as f32 / dur as f32
+    } else {
+        0.0
+    });
     ui.set_np_time(format!("{} / {}", fmt_time(pos), fmt_time(dur)).into());
 }
 
 fn fetch_image(agent: &ureq::Agent, url: &str) -> Option<RgbaImage> {
     let resp = agent.get(url).call().ok()?;
     let mut bytes = Vec::new();
-    resp.into_reader().take(5_000_000).read_to_end(&mut bytes).ok()?;
+    resp.into_reader()
+        .take(5_000_000)
+        .read_to_end(&mut bytes)
+        .ok()?;
     Some(image::load_from_memory(&bytes).ok()?.to_rgba8())
 }
 
@@ -1115,7 +1231,11 @@ fn accent_color(cover: &RgbaImage) -> Option<(u8, u8, u8)> {
     let small = image::imageops::resize(cover, 24, 24, image::imageops::FilterType::Triangle);
     let (mut r, mut g, mut b, mut wsum) = (0.0f32, 0.0, 0.0, 0.0);
     for p in small.pixels() {
-        let (pr, pg, pb) = (p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0);
+        let (pr, pg, pb) = (
+            p[0] as f32 / 255.0,
+            p[1] as f32 / 255.0,
+            p[2] as f32 / 255.0,
+        );
         let max = pr.max(pg).max(pb);
         let min = pr.min(pg).min(pb);
         let sat = if max > 0.0 { (max - min) / max } else { 0.0 };

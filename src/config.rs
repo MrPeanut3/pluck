@@ -42,7 +42,9 @@ pub fn socket_path() -> PathBuf {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 impl Config {
@@ -54,8 +56,7 @@ impl Config {
                 path.display()
             )
         })?;
-        let cfg: Config =
-            toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let cfg: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         if cfg.client_id.trim().is_empty() {
             return Err(format!("{}: client_id is empty", path.display()));
         }

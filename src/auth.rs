@@ -122,8 +122,8 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, String> 
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
             continue;
         }
-        let parsed = url::Url::parse(&format!("http://127.0.0.1{path}"))
-            .map_err(|e| e.to_string())?;
+        let parsed =
+            url::Url::parse(&format!("http://127.0.0.1{path}")).map_err(|e| e.to_string())?;
         let get = |k: &str| {
             parsed
                 .query_pairs()
@@ -153,7 +153,10 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, String> 
 fn describe_token_error(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, r) => {
-            format!("token request failed ({code}): {}", r.into_string().unwrap_or_default())
+            format!(
+                "token request failed ({code}): {}",
+                r.into_string().unwrap_or_default()
+            )
         }
         ureq::Error::Transport(t) => format!("network error: {t}"),
     }
@@ -172,7 +175,9 @@ pub fn refresh(cfg: &Config, old: &Token) -> Result<Token, String> {
     let token = Token {
         client_id: old.client_id.clone(),
         access_token: resp.access_token,
-        refresh_token: resp.refresh_token.unwrap_or_else(|| old.refresh_token.clone()),
+        refresh_token: resp
+            .refresh_token
+            .unwrap_or_else(|| old.refresh_token.clone()),
         expires_at: now() + resp.expires_in,
     };
     save_token(&token)?;
@@ -202,8 +207,12 @@ pub fn save_token(token: &Token) -> Result<(), String> {
         .mode(0o600)
         .open(&tmp)
         .map_err(|e| e.to_string())?;
-    f.write_all(serde_json::to_string(token).map_err(|e| e.to_string())?.as_bytes())
-        .map_err(|e| e.to_string())?;
+    f.write_all(
+        serde_json::to_string(token)
+            .map_err(|e| e.to_string())?
+            .as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
     f.sync_all().map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, token_path()).map_err(|e| e.to_string())
 }
