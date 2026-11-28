@@ -38,20 +38,18 @@ global Theme {
     out property <length> row-h: 56px;
     // Where the panel sits in the see-through window: room for the dock on the left,
     // and for shadows around it.
-    // Everything outside the panel (dock, source options, volume bar) sits on one rhythm:
+    // Everything outside the panel (dock, menu) sits on one rhythm:
     // a 12px gap, the same as between the panel's own blocks, and lined up with the
     // panel's top and bottom edges.
     out property <length> float-gap: 12px;
     out property <length> dock-w: 83px;
     out property <length> dock-h: 62px;
-    out property <length> option-w: 58px;
-    // Where the panel sits in the see-through window: room on the left for the dock plus
-    // three source options, and 40px around for shadows.
-    out property <length> panel-x: 40px + 3 * (self.option-w + self.float-gap) + self.dock-w + self.float-gap;
+    // Where the panel sits in the see-through window: room on the left for the dock, and
+    // 40px around for shadows.
+    out property <length> panel-x: 40px + self.dock-w + self.float-gap;
     out property <length> panel-y: 40px;
-    // The menu right of the panel. This width makes the right side (menu, gap, 40px) as
-    // wide as the left, so the panel stays centred in the window.
-    out property <length> menu-w: self.panel-x - 40px - self.float-gap;
+    // The menu right of the panel.
+    out property <length> menu-w: 293px;
 }
 
 // Lucide icons (lucide.dev, ISC licence), 24x24 viewbox.
@@ -352,7 +350,7 @@ component RowItem inherits Rectangle {
 component DockBox inherits Rectangle {
     in property <string> icon;
     in property <string> label;
-    // Its view is open (for the source box: its options are showing).
+    // Its menu is open.
     in property <bool> active;
     in property <color> accent;
     out property <bool> hovered: ta.has-hover;
@@ -360,7 +358,7 @@ component DockBox inherits Rectangle {
     width: Theme.dock-w;
     height: Theme.dock-h;
     border-radius: 14px;
-    // The open box is tinted with the accent, like the current source option.
+    // The open box is tinted with the accent, like the current row in a menu.
     background: root.active ? Theme.bg.mix(root.accent, 0.8) : ta.pressed ? #1a1b20 : ta.has-hover ? #131418 : Theme.bg;
     border-width: 1px;
     border-color: root.active ? root.accent.with-alpha(0.4) : ta.has-hover ? #ffffff24 : #ffffff14;
@@ -394,53 +392,6 @@ component DockBox inherits Rectangle {
     }
 }
 
-// A song source that slides out of the source box.
-component DockOption inherits Rectangle {
-    in property <string> icon;
-    in property <string> label;
-    in property <bool> current;
-    in property <bool> shown;
-    in property <color> accent;
-    out property <bool> hovered: ta.has-hover;
-    callback clicked;
-    width: Theme.option-w;
-    height: 43px;
-    border-radius: 11px;
-    background: root.current ? Theme.bg.mix(root.accent, 0.8) : ta.has-hover ? #131418 : Theme.bg;
-    border-width: 1px;
-    border-color: root.current ? root.accent.with-alpha(0.4) : ta.has-hover ? #ffffff24 : #ffffff14;
-    drop-shadow-blur: 12px;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-color: #00000066;
-    opacity: root.shown ? 1 : 0;
-    animate opacity { duration: 160ms; easing: ease-out; }
-    VerticalLayout {
-        alignment: center;
-        spacing: 3px;
-        HorizontalLayout {
-            alignment: center;
-            Icon {
-                icon: root.icon;
-                tint: root.current ? root.accent : ta.has-hover ? Theme.text : Theme.dim;
-                width: 14px;
-                height: 14px;
-            }
-        }
-        Text {
-            text: root.label;
-            font-size: 10px;
-            font-weight: 500;
-            color: root.current || ta.has-hover ? Theme.text : Theme.dim;
-            horizontal-alignment: center;
-        }
-    }
-    ta := TouchArea {
-        enabled: root.shown;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 // An action or a setting in the menu right of the panel.
 component MenuItem inherits Rectangle {
     in property <MenuRow> data;
@@ -465,6 +416,7 @@ component MenuItem inherits Rectangle {
                 icon: root.data.icon == "heart" ? Icons.heart
                     : root.data.icon == "list-music" ? Icons.list-music
                     : root.data.icon == "disc" ? Icons.disc
+                    : root.data.icon == "clock" ? Icons.clock
                     : Icons.user;
                 filled: root.data.on;
                 tint: root.data.on ? root.accent : root.selected || ta.has-hover ? Theme.text : Theme.dim;
@@ -540,7 +492,7 @@ export component Popup inherits Window {
     in property <string> view-title;
     in property <string> view-meta;
 
-    // The menu right of the panel: "song", "queue", "volume", "settings" or "" (closed).
+    // The menu right of the panel: "source", "song", "queue", "volume", "settings" or "" (closed).
     // While it's open, the keyboard works in the menu.
     in property <string> menu;
     // Song menu: the playlist picker is showing in place of the actions.
@@ -873,7 +825,8 @@ export component Popup inherits Window {
                     key: "Enter";
                     label: root.menu-sub ? "Add"
                         : root.shown-menu == "queue" ? "Skip to"
-                        : root.shown-menu == "settings" ? "Change" : "Pick";
+                        : root.shown-menu == "settings" ? "Change"
+                        : root.shown-menu == "source" ? "Show" : "Pick";
                 }
                 if root.shown-menu == "volume": Hint { key: "Up / Down"; label: "Louder / quieter"; }
                 Hint { key: "Esc"; label: root.menu-sub ? "Back" : "Back to list"; }
@@ -1344,74 +1297,19 @@ export component Popup inherits Window {
         }
     }
 
-    // The dock: where songs come from, then the boxes that open the menu.
-    // Hovering the source box slides the sources out to the left; they stay while the pointer
-    // is on the box, the options or the strip between them, and close shortly after it leaves.
-    property <bool> source-hover: source-box.hovered || strip.has-hover || opt0.hovered || opt1.hovered || opt2.hovered;
-    property <bool> source-open: false;
-    changed source-hover => {
-        if (root.source-hover) {
-            root.source-open = true;
-        }
-    }
-    Timer {
-        interval: 220ms;
-        running: root.source-open && !root.source-hover;
-        triggered => { root.source-open = false; }
-    }
+    // The dock: each box opens its menu right of the panel. Source (top) names where the
+    // list comes from.
     property <length> dock-x: Theme.panel-x - Theme.float-gap - Theme.dock-w;
     // Five boxes from the panel's top edge to its bottom edge, evenly spaced.
     property <length> dock-step: (540px - Theme.dock-h) / 4;
-    property <length> option-step: Theme.option-w + Theme.float-gap;
-    property <length> option-y: Theme.panel-y + (Theme.dock-h - 43px) / 2;
-    strip := TouchArea {
-        x: 20px;
-        y: Theme.panel-y;
-        width: root.dock-x + Theme.dock-w - 20px;
-        height: 62px;
-        enabled: root.source-open;
-    }
-    opt2 := DockOption {
-        x: root.source-open ? root.dock-x - 3 * root.option-step : root.dock-x + 12px;
-        y: root.option-y;
-        animate x { duration: 240ms; easing: ease-out; }
-        icon: Icons.heart;
-        label: "Liked";
-        current: root.tab == 2;
-        shown: root.source-open;
-        accent: root.accent;
-        clicked => { root.switch-tab(2); }
-    }
-    opt1 := DockOption {
-        x: root.source-open ? root.dock-x - 2 * root.option-step : root.dock-x + 12px;
-        y: root.option-y;
-        animate x { duration: 200ms; easing: ease-out; }
-        icon: Icons.list-music;
-        label: "Playlists";
-        current: root.tab == 1;
-        shown: root.source-open;
-        accent: root.accent;
-        clicked => { root.switch-tab(1); }
-    }
-    opt0 := DockOption {
-        x: root.source-open ? root.dock-x - root.option-step : root.dock-x + 12px;
-        y: root.option-y;
-        animate x { duration: 160ms; easing: ease-out; }
-        icon: Icons.clock;
-        label: "Recent";
-        current: root.tab == 0;
-        shown: root.source-open;
-        accent: root.accent;
-        clicked => { root.switch-tab(0); }
-    }
     source-box := DockBox {
         x: root.dock-x;
         y: Theme.panel-y;
         icon: root.tab == 1 ? Icons.list-music : root.tab == 2 ? Icons.heart : Icons.clock;
         label: root.tab == 1 ? "Playlists" : root.tab == 2 ? "Liked" : "Recent";
-        active: root.source-open;
+        active: root.menu == "source";
         accent: root.accent;
-        clicked => { root.source-open = true; }
+        clicked => { root.toggle-menu("source"); }
     }
     DockBox {
         x: root.dock-x;

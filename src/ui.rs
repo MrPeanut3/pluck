@@ -41,6 +41,8 @@ enum MenuAction {
     AddTo(String, String),
     /// Queue: skip forward this many songs.
     Skip(usize),
+    /// Source: show this source in the list (0 Recent, 1 Playlists, 2 Liked).
+    Source(i32),
     /// Settings: step this setting to its next value.
     Setting(&'static str),
 }
@@ -504,6 +506,25 @@ fn open_menu(ui: &Popup, api: &Arc<Api>, name: &str) {
                 });
             });
         }
+        "source" => {
+            ui.set_menu_title("Source".into());
+            let tab = ui.get_tab();
+            let row = |i: i32, icon: &str, title: &str| {
+                (
+                    action_row(icon, title, tab == i, false),
+                    MenuAction::Source(i),
+                )
+            };
+            set_menu_rows(
+                ui,
+                vec![
+                    row(0, "clock", "Recent"),
+                    row(1, "list-music", "Playlists"),
+                    row(2, "heart", "Liked"),
+                ],
+            );
+            ui.set_menu_selected(tab);
+        }
         "volume" => {
             ui.set_menu_title("Volume".into());
             set_menu_rows(ui, Vec::new());
@@ -767,6 +788,10 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
                     }
                 });
             });
+        }
+        MenuAction::Source(tab) => {
+            close_menu(ui);
+            ui.invoke_switch_tab(tab);
         }
         MenuAction::Setting(key) => {
             PREFS.with(|p| {
