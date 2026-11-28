@@ -76,7 +76,9 @@ An artist opens into their albums and singles (Spotify removed the artist top-tr
        focus-ring { off; }
        border { off; }
        shadow { off; }
-       background-effect { xray false; blur false; }
+       opacity 1.0   // some setups dim unfocused windows
+       // no blur, noise or saturation behind the see-through area, or it shows as a box
+       background-effect { xray false; blur false; noise 0; saturation 1; }
    }
    ```
 
