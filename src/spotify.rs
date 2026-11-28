@@ -32,6 +32,10 @@ pub enum Action {
     Context(String),
     /// Move playback to this Spotify Connect device.
     Device { id: String, kind: DeviceKind },
+    /// A song in the queue: skip forward this many times to reach it.
+    QueueSkip(usize),
+    /// A row in Settings: Enter steps to the next value.
+    Setting(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -240,6 +244,30 @@ impl Api {
             .map(|_| ())
     }
 
+    /// What plays next (Spotify returns up to about 20), each tagged with how far to skip.
+    pub fn queue_list(&self) -> Result<Vec<Item>, String> {
+        let v = self.call("GET", "/me/player/queue", &[], None)?.unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        for (i, t) in v["queue"].as_array().into_iter().flatten().enumerate() {
+            if let Some(mut item) = track_item(t) {
+                item.action = Action::QueueSkip(i + 1);
+                out.push(item);
+            }
+        }
+        if out.is_empty() {
+            return Err("Nothing queued. Shift+Enter on a song adds it.".into());
+        }
+        Ok(out)
+    }
+
+    /// Skip forward `n` songs (the API can't jump to a queue position directly).
+    pub fn skip_n(&self, n: usize) -> Result<(), String> {
+        for _ in 0..n {
+            self.skip(true)?;
+        }
+        Ok(())
+    }
+
     pub fn set_volume(&self, percent: u8) -> Result<(), String> {
         let p = percent.min(100).to_string();
         self.call("PUT", "/me/player/volume", &[("volume_percent", &p)], None).map(|_| ())
@@ -267,13 +295,8 @@ impl Api {
 
     pub fn playlists(&self) -> Result<Vec<Item>, String> {
         let v = self.call("GET", "/me/playlists", &[("limit", "50")], None)?;
-        let mut out = vec![Item {
-            title: "Liked Songs".into(),
-            subtitle: "Your library".into(),
-            meta: String::new(),
-            art_url: None,
-            action: Action::Context("spotify:collection".into()),
-        }];
+        // Liked Songs is a source of its own in the dock, so it isn't listed here.
+        let mut out = Vec::new();
         for p in v.as_ref().and_then(|v| v["items"].as_array()).into_iter().flatten() {
             let (Some(name), Some(uri)) = (p["name"].as_str(), p["uri"].as_str()) else {
                 continue;
@@ -399,7 +422,9 @@ impl Api {
             Action::Track { uri, .. } => json!({ "uris": [uri] }),
             Action::Context(ctx) if ctx == "spotify:collection" => return self.play_liked(&device),
             Action::Context(ctx) => json!({ "context_uri": ctx }),
-            Action::Device { .. } => return Err("That's a device, not music.".into()),
+            Action::Device { .. } | Action::QueueSkip(_) | Action::Setting(_) => {
+                return Err("That isn't something to play.".into());
+            }
         };
         self.call("PUT", "/me/player/play", &[("device_id", &device)], Some(body)).map(|_| ())
     }

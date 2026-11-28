@@ -1,5 +1,6 @@
 //! The popup: connects the Slint window to the Spotify API on worker threads.
 
+use crate::settings::Settings;
 use crate::spotify::{Action, Api, DeviceKind, Item, Playback, SearchResults, fmt_time};
 use crate::{Popup, Row};
 use image::RgbaImage;
@@ -14,8 +15,11 @@ use std::time::Duration;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 const LIKED: &str = "spotify:collection";
-/// Not a Spotify URI: marks the device list view.
+/// Not Spotify URIs: the views behind the dock boxes.
 const DEVICES: &str = "pluck:devices";
+const QUEUE: &str = "pluck:queue";
+const SETTINGS: &str = "pluck:settings";
+const DOCK_VIEWS: [&str; 3] = [DEVICES, QUEUE, SETTINGS];
 /// Rows we fetch covers for right after a list appears (about one screen).
 const FIRST_SCREEN: usize = 14;
 
@@ -47,6 +51,7 @@ thread_local! {
     /// Rows whose cover was already asked for in the current list.
     static ART_ASKED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     static PROGRESS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static PREFS: RefCell<Settings> = RefCell::new(Settings::load());
 }
 
 pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
@@ -130,10 +135,27 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         let api = api.clone();
         ui.on_switch_tab(move |tab| {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_tab() == tab && ui.get_rows().row_count() > 0 {
+            // Picking a source from the dock leaves any open list or search.
+            let elsewhere = top_uri().is_some() || !ui.get_query().is_empty();
+            while top_uri().is_some() {
+                ui.invoke_back();
+            }
+            if !ui.get_query().is_empty() {
+                ui.set_query("".into());
+                SEARCH.with(|s| s.borrow_mut().take());
+                ui.set_search_tab(0);
+            }
+            if !elsewhere && ui.get_tab() == tab && ui.get_rows().row_count() > 0 {
                 return;
             }
             ui.set_tab(tab);
+            PREFS.with(|p| {
+                let mut p = p.borrow_mut();
+                if p.last_source != tab {
+                    p.last_source = tab;
+                    let _ = p.save();
+                }
+            });
             load_tab(&ui, &api, tab);
         });
     }
@@ -147,8 +169,29 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             let Some(item) = shown(index) else { return };
             match (&item.action, queue) {
                 (Action::Context(uri), false) => open_view(&ui, &api, uri.clone(), item.title.clone()),
-                (Action::Context(_) | Action::Device { .. }, true) => {
+                (Action::Context(_) | Action::Device { .. } | Action::QueueSkip(_), true) => {
                     ui.set_status("Only songs can be queued.".into())
+                }
+                (Action::Setting(key), _) => {
+                    PREFS.with(|p| {
+                        let mut p = p.borrow_mut();
+                        p.step(key);
+                        if let Err(e) = p.save() {
+                            ui.set_status(e.into());
+                        }
+                    });
+                    let items = PREFS.with(|p| settings_items(&p.borrow()));
+                    VIEWS.with(|v| {
+                        if let Some(v) = v.borrow_mut().last_mut() {
+                            v.items = items.clone();
+                        }
+                    });
+                    show_items_now(&ui, LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1, items);
+                    ui.invoke_select_index(index);
+                }
+                (Action::QueueSkip(n), false) => {
+                    let n = *n;
+                    run_action(&weak, &api, true, move |api| api.skip_n(n).map(|_| ""));
                 }
                 (Action::Device { id, .. }, false) => {
                     let (id, name, play) = (id.clone(), item.title.clone(), ui.get_np_playing());
@@ -180,7 +223,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
                     run_action(&weak, &api, false, move |api| api.queue(&uri).map(|_| "Added to queue"));
                 }
                 (Action::Track { .. }, false) => {
-                    if top_uri().as_deref() == Some(LIKED) {
+                    if in_liked(&ui) {
                         // Liked Songs can't be a play context: play from this song onwards.
                         let uris = SHOWN.with(|s| track_uris(&s.borrow()[index as usize..]));
                         run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
@@ -198,9 +241,15 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let api = api.clone();
         ui.on_play_context(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            if top_uri().is_none() && in_liked(&ui) {
+                // The Liked source: play all of it, in order.
+                let uris = SHOWN.with(|s| track_uris(&s.borrow()));
+                return run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
+            }
             let open = VIEWS.with(|v| v.borrow().last().map(|v| (v.uri.clone(), track_uris(&v.items))));
             let action = match (open, shown(index)) {
-                (Some((uri, _)), _) if uri == DEVICES => return,
+                (Some((uri, _)), _) if DOCK_VIEWS.contains(&uri.as_str()) => return,
                 (Some((uri, uris)), _) if uri == LIKED => {
                     return run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
                 }
@@ -223,7 +272,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             });
             ui.set_view_title(title.into());
             ui.set_view_meta(meta.into());
-            ui.set_view_playable(top_uri().as_deref() != Some(DEVICES));
+            show_top_view(&ui);
             ui.set_query(view.prev_query.into());
             show_items_now(&ui, generation, view.prev_items);
             ui.invoke_select_index(view.prev_selected);
@@ -233,10 +282,21 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
     {
         let weak = ui.as_weak();
         let api = api.clone();
-        ui.on_open_devices(move || {
+        // Dock boxes (and Ctrl+D / Ctrl+Q / Ctrl+,): open their view, or close it if it's open.
+        // One dock view at a time: opening another replaces it.
+        ui.on_open_panel(move |name| {
             let Some(ui) = weak.upgrade() else { return };
-            if top_uri().as_deref() != Some(DEVICES) {
-                open_view(&ui, &api, DEVICES.into(), "Devices".into());
+            let (uri, title) = match name.as_str() {
+                "devices" => (DEVICES, "Devices"),
+                "queue" => (QUEUE, "Queue"),
+                _ => (SETTINGS, "Settings"),
+            };
+            let was_open = top_uri().as_deref() == Some(uri);
+            while top_uri().is_some_and(|u| DOCK_VIEWS.contains(&u.as_str())) {
+                ui.invoke_back();
+            }
+            if !was_open {
+                open_view(&ui, &api, uri.into(), title.into());
             }
         });
     }
@@ -250,7 +310,8 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             if !ui.get_np_has_volume() {
                 return;
             }
-            let volume = (ui.get_np_volume() + delta).clamp(0, 100);
+            let step = PREFS.with(|p| p.borrow().volume_step);
+            let volume = (ui.get_np_volume() + delta * step).clamp(0, 100);
             ui.set_np_volume(volume);
             let generation = VOL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
             let weak = weak.clone();
@@ -329,7 +390,9 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
 
-    load_tab(&ui, &api, 0);
+    let start = PREFS.with(|p| p.borrow().start_source());
+    ui.set_tab(start);
+    load_tab(&ui, &api, start);
     {
         let weak = ui.as_weak();
         let api = api.clone();
@@ -341,6 +404,47 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
 
 fn top_uri() -> Option<String> {
     VIEWS.with(|v| v.borrow().last().map(|v| v.uri.clone()))
+}
+
+/// Songs listed here come from Liked Songs, which can't be a play context.
+fn in_liked(ui: &Popup) -> bool {
+    match top_uri() {
+        Some(uri) => uri == LIKED,
+        None => ui.get_tab() == 2 && ui.get_query().is_empty(),
+    }
+}
+
+/// Tells the window which view is on top: the dock highlights its box, and lists you can't
+/// play as a whole hide the Play button.
+fn show_top_view(ui: &Popup) {
+    let top = top_uri().unwrap_or_default();
+    ui.set_view_playable(!DOCK_VIEWS.contains(&top.as_str()));
+    ui.set_top_view(top.strip_prefix("pluck:").unwrap_or("").into());
+}
+
+fn settings_items(p: &Settings) -> Vec<Item> {
+    let row = |title: &str, subtitle: &str, meta: String, key: &'static str| Item {
+        title: title.into(),
+        subtitle: subtitle.into(),
+        meta,
+        art_url: None,
+        action: Action::Setting(key),
+    };
+    vec![
+        row(
+            "Close after picking a song",
+            "Off keeps Pluck open so you can pick more",
+            if p.close_after_pick { "On" } else { "Off" }.into(),
+            "close",
+        ),
+        row("Open on", "The list Pluck shows when it opens", p.open_on_label().into(), "open_on"),
+        row(
+            "Volume step",
+            "For Ctrl+Up / Ctrl+Down and scrolling on the now-playing card",
+            format!("{}%", p.volume_step),
+            "volume_step",
+        ),
+    ]
 }
 
 fn show_search_tab(ui: &Popup, generation: u64) {
@@ -365,6 +469,8 @@ fn row_kind(action: &Action) -> i32 {
         Action::Device { kind: DeviceKind::Computer, .. } => 5,
         Action::Device { kind: DeviceKind::Phone, .. } => 6,
         Action::Device { kind: DeviceKind::Speaker, .. } => 7,
+        Action::Setting(_) => 8,
+        Action::QueueSkip(_) => 0,
     }
 }
 
@@ -398,29 +504,37 @@ fn filter(items: &[Item], text: &str) -> Vec<Item> {
         .collect()
 }
 
-/// Runs a Spotify call off the UI thread. `close_on_ok` closes the popup when it works
-/// (a song was picked); otherwise a non-empty message is shown.
+/// Runs a Spotify call off the UI thread. `picked`: a song was picked, so when it works the
+/// popup closes (or, with "Close after picking" off, the now-playing card updates);
+/// otherwise a non-empty message is shown.
 fn run_action(
     weak: &slint::Weak<Popup>,
     api: &Arc<Api>,
-    close_on_ok: bool,
+    picked: bool,
     f: impl FnOnce(&Api) -> Result<&'static str, String> + Send + 'static,
 ) {
     let weak = weak.clone();
     let api = api.clone();
+    let close = picked && PREFS.with(|p| p.borrow().close_after_pick);
     set_loading(&weak, true);
     std::thread::spawn(move || {
         let result = f(&api);
+        let ok = result.is_ok();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_loading(false);
             match result {
-                Ok(_) if close_on_ok => {
+                Ok(_) if close => {
                     let _ = slint::quit_event_loop();
                 }
+                Ok(_) if picked => ui.set_status("Playing".into()),
                 Ok(msg) => ui.set_status(msg.into()),
                 Err(e) => ui.set_status(e.into()),
             }
         });
+        if ok && picked && !close {
+            std::thread::sleep(Duration::from_millis(500));
+            refresh_playback(&weak, &api);
+        }
     });
 }
 
@@ -440,18 +554,25 @@ fn open_view(ui: &Popup, api: &Arc<Api>, uri: String, title: String) {
     });
     ui.set_view_title(title.into());
     ui.set_view_meta("".into());
-    ui.set_view_playable(uri != DEVICES);
+    show_top_view(ui);
     ui.set_query("".into());
     ui.set_status("".into());
     ui.set_rows(ModelRc::new(VecModel::<Row>::default()));
     SHOWN.with(|s| s.borrow_mut().clear());
     ui.set_loading(true);
 
+    if uri == SETTINGS {
+        let items = PREFS.with(|p| settings_items(&p.borrow()));
+        finish_view(ui, generation, Ok(items), "");
+        return;
+    }
     let weak = ui.as_weak();
     let api = api.clone();
     std::thread::spawn(move || {
         let (result, noun) = if uri == DEVICES {
             (api.devices(), "devices")
+        } else if uri == QUEUE {
+            (api.queue_list(), "songs")
         } else if uri.starts_with("spotify:album:") {
             (api.album_tracks(&uri), "songs")
         } else if uri.starts_with("spotify:artist:") {
@@ -459,30 +580,34 @@ fn open_view(ui: &Popup, api: &Arc<Api>, uri: String, title: String) {
         } else {
             (api.playlist_tracks(&uri), "songs")
         };
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            if LIST_GEN.load(Ordering::SeqCst) != generation {
-                return; // went back or typed meanwhile
-            }
-            ui.set_loading(false);
-            match result {
-                Ok(items) => {
-                    let meta = match items.len() {
-                        1 => format!("1 {}", noun.trim_end_matches('s')),
-                        n => format!("{n} {noun}"),
-                    };
-                    ui.set_view_meta(meta.as_str().into());
-                    VIEWS.with(|v| {
-                        if let Some(v) = v.borrow_mut().last_mut() {
-                            v.items = items.clone();
-                            v.meta = meta;
-                        }
-                    });
-                    show_items_now(&ui, generation, items);
-                }
-                Err(e) => ui.set_status(e.into()),
-            }
-        });
+        let _ = weak.upgrade_in_event_loop(move |ui| finish_view(&ui, generation, result, noun));
     });
+}
+
+/// Shows an opened view's rows (or why it has none), unless the list moved on meanwhile.
+fn finish_view(ui: &Popup, generation: u64, result: Result<Vec<Item>, String>, noun: &str) {
+    if LIST_GEN.load(Ordering::SeqCst) != generation {
+        return; // went back or typed meanwhile
+    }
+    ui.set_loading(false);
+    match result {
+        Ok(items) => {
+            let meta = match (items.len(), noun) {
+                (_, "") => String::new(),
+                (1, _) => format!("1 {}", noun.trim_end_matches('s')),
+                (n, _) => format!("{n} {noun}"),
+            };
+            ui.set_view_meta(meta.as_str().into());
+            VIEWS.with(|v| {
+                if let Some(v) = v.borrow_mut().last_mut() {
+                    v.items = items.clone();
+                    v.meta = meta;
+                }
+            });
+            show_items_now(ui, generation, items);
+        }
+        Err(e) => ui.set_status(e.into()),
+    }
 }
 
 fn load_tab(ui: &Popup, api: &Arc<Api>, tab: i32) {
@@ -491,7 +616,11 @@ fn load_tab(ui: &Popup, api: &Arc<Api>, tab: i32) {
     let weak = ui.as_weak();
     let api = api.clone();
     std::thread::spawn(move || {
-        let result = if tab == 1 { api.playlists() } else { api.recent() };
+        let result = match tab {
+            1 => api.playlists(),
+            2 => api.playlist_tracks(LIKED),
+            _ => api.recent(),
+        };
         show_items(&weak, generation, result);
     });
 }

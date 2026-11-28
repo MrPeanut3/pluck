@@ -6,7 +6,7 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 
 ## How it works
 
-- `pluck` is a short-lived popup (Rust + Slint, software renderer, ~26 MB while open, 0 MB when closed).
+- `pluck` is a short-lived popup (Rust + Slint, software renderer, ~32 MB while open, 0 MB when closed).
 - Audio comes from **librespot**, a small Spotify Connect player running as a user service (`pluck-player`). Pluck tells Spotify to play on it, or on whatever device is already active (phone, desktop app).
 - Spotify login uses PKCE (no client secret). The token is stored in `~/.config/pluck/token.json` (mode 0600).
 
@@ -15,7 +15,7 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 | Key | Does |
 |---|---|
 | type | search songs, artists and albums |
-| Tab / Shift+Tab | Songs / Artists / Albums (while searching), Recent / Playlists (search empty) |
+| Tab / Shift+Tab | Songs / Artists / Albums (while searching), the song source: Recent / Playlists / Liked (search empty) |
 | Up / Down, PgUp / PgDn | move |
 | Enter | play a song (keeps going through the album / playlist), open a playlist, album or artist |
 | Right | open the selected playlist, album or artist (search empty) |
@@ -23,11 +23,21 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 | Shift+Enter | add a song to the queue |
 | type (in a list you opened) | filter it |
 | Esc / Left / Backspace | back out (Esc closes at the top level) |
-| Ctrl+D | devices: Enter moves playback there (also: click the device chip) |
-| Ctrl+Up / Ctrl+Down | volume ±5 (also: scroll over the now-playing card) |
+| Ctrl+D | devices: Enter moves playback there (also: the Devices box or the device chip) |
+| Ctrl+Q | queue: what plays next; Enter skips ahead to that song |
+| Ctrl+, | settings: Enter changes the selected one |
+| Ctrl+Up / Ctrl+Down | volume ±5 % or ±10 % (Settings; also: scroll over the now-playing card) |
 | Ctrl+Space | play / pause |
 | Ctrl+Left / Ctrl+Right | previous / next |
 | Esc | close |
+
+## The dock
+
+Four boxes float beside the panel. **Source** (top) shows where the list comes from; hover it and Recent / Playlists / Liked slide out to the left. **Devices**, **Queue** and **Settings** open their list in the panel; click the box again (or Esc) to close it. Clicking the empty area around the panel closes Pluck.
+
+Settings (saved in `~/.config/pluck/settings.json`): close after picking a song, which source to open on (Recent, Playlists, Liked or the last one used), and the volume step.
+
+The window is see-through around the panel and dock, which needs a patched softbuffer (`vendor/softbuffer`, see `PLUCK-PATCH.md` there) and a niri rule without niri's own corners, shadow and blur (below).
 
 An artist opens into their albums and singles (Spotify removed the artist top-tracks endpoint); Ctrl+Enter on an artist plays Spotify's artist mix.
 
@@ -58,8 +68,15 @@ An artist opens into their albums and singles (Spotify removed the artist top-tr
    window-rule {
        match app-id="^pluck$"
        open-floating true
-       geometry-corner-radius 18
-       clip-to-geometry true
+       open-focused true
+       // centres the panel on a 1920x1080 output (the window is 1140x620, panel at 420,40)
+       default-floating-position x=196 y=208 relative-to="top-left"
+       geometry-corner-radius 0
+       clip-to-geometry false
+       focus-ring { off; }
+       border { off; }
+       shadow { off; }
+       background-effect { xray false; blur false; }
    }
    ```
 

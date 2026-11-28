@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod settings;
 mod spotify;
 mod ui;
 
@@ -113,6 +114,9 @@ fn popup() -> i32 {
         let _ = slint::BackendSelector::new()
             .backend_name("winit".into())
             .renderer_name("software".into())
+            // See-through window so the dock can float beside the panel (needs the patched
+            // softbuffer in vendor/, which sends alpha to Wayland).
+            .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(true))
             .select();
     }
     let api = Config::load().and_then(spotify::Api::new).map(Arc::new);

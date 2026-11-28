@@ -9,10 +9,16 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-slint = { version = "1.19.0", features = ["renderer-software"] }
+slint = { version = "1.19.0", features = ["renderer-software", "unstable-winit-030"] }
 toml = "0.8"
 ureq = { version = "2.12", features = ["json"] }
 url = "2"
+
+# softbuffer 0.4.8 sends Wayland buffers as Xrgb8888 (no alpha). This copy sends Argb8888,
+# so the transparent window around the dock works with the light software renderer.
+# See vendor/softbuffer/PLUCK-PATCH.md.
+[patch.crates-io]
+softbuffer = { path = "vendor/softbuffer" }
 
 [build-dependencies]
 slint-build = "1.19.0"
