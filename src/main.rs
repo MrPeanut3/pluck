@@ -34,6 +34,8 @@ fn main() {
             Ok(())
         }),
         Some("status") => cli(status),
+        // Developer helper: pluck api GET /me/player [key=value ...] [body=JSON]
+        Some("api") => cli(raw_api),
         Some("-h" | "--help" | "help") => {
             println!("{HELP}");
             0
@@ -66,6 +68,23 @@ fn status() -> Result<(), String> {
     } else {
         println!("Players: {}", devices.join(", "));
     }
+    Ok(())
+}
+
+fn raw_api() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [method, path, rest @ ..] = args.as_slice() else {
+        return Err("usage: pluck api METHOD /path [key=value ...]".into());
+    };
+    let mut query: Vec<(&str, &str)> = rest.iter().filter_map(|kv| kv.split_once('=')).collect();
+    // body={"json":...} is sent as the request body instead of a query parameter.
+    let body = match query.iter().position(|(k, _)| *k == "body") {
+        Some(i) => Some(serde_json::from_str(query.remove(i).1).map_err(|e| format!("body: {e}"))?),
+        None => None,
+    };
+    let api = spotify::Api::new(Config::load()?)?;
+    let v = api.raw(method, path, &query, body)?;
+    println!("{}", v.map(|v| serde_json::to_string_pretty(&v).unwrap_or_default()).unwrap_or_default());
     Ok(())
 }
 

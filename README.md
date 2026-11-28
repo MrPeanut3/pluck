@@ -14,18 +14,22 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 
 | Key | Does |
 |---|---|
-| type | search songs |
+| type | search songs, artists and albums |
+| Tab / Shift+Tab | Songs / Artists / Albums (while searching), Recent / Playlists (search empty) |
 | Up / Down, PgUp / PgDn | move |
-| Enter | play a song (keeps going through the album / playlist), open a playlist |
-| Right | open the selected playlist |
-| Ctrl+Enter | play the whole playlist (selected or open) |
+| Enter | play a song (keeps going through the album / playlist), open a playlist, album or artist |
+| Right | open the selected playlist, album or artist (search empty) |
+| Ctrl+Enter | play the whole playlist, album or artist (selected or open) |
 | Shift+Enter | add a song to the queue |
-| type (in a playlist) | filter its songs |
-| Esc / Left / Backspace | back out of a playlist (Esc closes at the top level) |
-| Tab | Recent / Playlists (when the search is empty) |
+| type (in a list you opened) | filter it |
+| Esc / Left / Backspace | back out (Esc closes at the top level) |
+| Ctrl+D | devices: Enter moves playback there (also: click the device chip) |
+| Ctrl+Up / Ctrl+Down | volume ±5 (also: scroll over the now-playing card) |
 | Ctrl+Space | play / pause |
 | Ctrl+Left / Ctrl+Right | previous / next |
 | Esc | close |
+
+An artist opens into their albums and singles (Spotify removed the artist top-tracks endpoint); Ctrl+Enter on an artist plays Spotify's artist mix.
 
 ## Setup
 
@@ -61,6 +65,8 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 
 `pluck status` shows whether you're logged in and which players Spotify can see.
 
+For development, `pluck api GET /me/player [key=value ...] [body=JSON]` sends any Web API call with your login and prints the JSON.
+
 ## Spotify API limits (dev-mode apps, since Feb 2026)
 
-Owner needs Premium, max 5 users per app, search returns at most 10 results.
+Owner needs Premium, max 5 users per app, search returns at most 10 results per type, an artist's albums at most 10 per page.

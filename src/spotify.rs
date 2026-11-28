@@ -28,8 +28,24 @@ pub struct Item {
 pub enum Action {
     /// Play a track inside a context (album/playlist) so music keeps going after it.
     Track { uri: String, context: Option<String> },
-    /// Play a whole playlist/album from the start.
+    /// Open (Enter) or play (Ctrl+Enter) a playlist, album, artist or Liked Songs.
     Context(String),
+    /// Move playback to this Spotify Connect device.
+    Device { id: String, kind: DeviceKind },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DeviceKind {
+    Computer,
+    Phone,
+    Speaker,
+}
+
+/// Search results, one list per tab.
+pub struct SearchResults {
+    pub songs: Vec<Item>,
+    pub artists: Vec<Item>,
+    pub albums: Vec<Item>,
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +57,8 @@ pub struct Playback {
     pub is_playing: bool,
     pub progress_ms: u64,
     pub duration_ms: u64,
+    /// None when the device can't change volume.
+    pub volume: Option<u8>,
 }
 
 pub fn agent() -> ureq::Agent {
@@ -107,15 +125,124 @@ impl Api {
         Err("Spotify rejected the login. Run: pluck login".into())
     }
 
-    pub fn search(&self, q: &str) -> Result<Vec<Item>, String> {
-        // Dev-mode apps get at most 10 results per page (Feb 2026).
-        let v = self.call("GET", "/search", &[("q", q), ("type", "track"), ("limit", "10")], None)?;
-        let items = v
-            .as_ref()
-            .and_then(|v| v["tracks"]["items"].as_array())
-            .map(|a| a.iter().filter_map(track_item).collect())
-            .unwrap_or_default();
-        Ok(items)
+    /// Any call, for `pluck api` while developing.
+    pub fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<Option<Value>, String> {
+        self.call(method, path, query, body)
+    }
+
+    pub fn search(&self, q: &str) -> Result<SearchResults, String> {
+        // Dev-mode apps get at most 10 results per type (Feb 2026).
+        let v = self
+            .call("GET", "/search", &[("q", q), ("type", "track,artist,album"), ("limit", "10")], None)?
+            .unwrap_or(Value::Null);
+        let list = |key: &str, f: fn(&Value) -> Option<Item>| -> Vec<Item> {
+            v[key]["items"].as_array().map(|a| a.iter().filter_map(f).collect()).unwrap_or_default()
+        };
+        Ok(SearchResults {
+            songs: list("tracks", track_item),
+            artists: list("artists", artist_item),
+            albums: list("albums", |a| album_item(a, true)),
+        })
+    }
+
+    /// An album's songs, in order.
+    pub fn album_tracks(&self, uri: &str) -> Result<Vec<Item>, String> {
+        let id = uri.rsplit(':').next().unwrap_or("");
+        let album = self.call("GET", &format!("/albums/{id}"), &[], None)?.unwrap_or(Value::Null);
+        // Songs listed under an album don't repeat its cover, so give them the album's.
+        let art = pick_image(&album["images"], 64);
+        let mut page = album["tracks"].clone();
+        let mut out = Vec::new();
+        loop {
+            for t in page["items"].as_array().into_iter().flatten() {
+                let Some(mut item) = track_item(t) else { continue };
+                item.subtitle = artists(t).unwrap_or_default();
+                item.art_url = art.clone();
+                if let Action::Track { context, .. } = &mut item.action {
+                    *context = Some(uri.to_string());
+                }
+                out.push(item);
+            }
+            if page["next"].is_null() || out.len() >= 500 {
+                break;
+            }
+            let off = out.len().to_string();
+            let path = format!("/albums/{id}/tracks");
+            match self.call("GET", &path, &[("limit", "50"), ("offset", &off)], None)? {
+                Some(next) => page = next,
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// An artist's albums and singles, newest first (top tracks were removed from the API).
+    pub fn artist_albums(&self, uri: &str) -> Result<Vec<Item>, String> {
+        let id = uri.rsplit(':').next().unwrap_or("");
+        let path = format!("/artists/{id}/albums");
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        // Dev-mode apps get at most 10 per page here too.
+        while offset < 60 {
+            let off = offset.to_string();
+            let q = [("include_groups", "album,single"), ("limit", "10"), ("offset", off.as_str())];
+            let Some(v) = self.call("GET", &path, &q, None)? else { break };
+            let page = v["items"].as_array().cloned().unwrap_or_default();
+            out.extend(page.iter().filter_map(|a| album_item(a, false)));
+            offset += 10;
+            if page.is_empty() || v["next"].is_null() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn devices(&self) -> Result<Vec<Item>, String> {
+        let v = self.call("GET", "/me/player/devices", &[], None)?;
+        let list = v.and_then(|v| v["devices"].as_array().cloned()).unwrap_or_default();
+        Ok(list
+            .iter()
+            .filter_map(|d| {
+                let id = d["id"].as_str()?;
+                let kind = match d["type"].as_str().unwrap_or("") {
+                    "Computer" => DeviceKind::Computer,
+                    "Smartphone" | "Tablet" => DeviceKind::Phone,
+                    _ => DeviceKind::Speaker,
+                };
+                let ty = d["type"].as_str().unwrap_or("Device");
+                let subtitle = if d["is_restricted"].as_bool() == Some(true) {
+                    format!("{ty} · can't be controlled")
+                } else if d["is_active"].as_bool() == Some(true) {
+                    format!("{ty} · playing here")
+                } else {
+                    ty.to_string()
+                };
+                Some(Item {
+                    title: d["name"].as_str().unwrap_or("?").into(),
+                    subtitle,
+                    meta: d["volume_percent"].as_u64().map(|v| format!("{v}%")).unwrap_or_default(),
+                    art_url: None,
+                    action: Action::Device { id: id.into(), kind },
+                })
+            })
+            .collect())
+    }
+
+    /// Move playback to another device. `play` keeps music going if it was.
+    pub fn transfer(&self, id: &str, play: bool) -> Result<(), String> {
+        self.call("PUT", "/me/player", &[], Some(json!({ "device_ids": [id], "play": play })))
+            .map(|_| ())
+    }
+
+    pub fn set_volume(&self, percent: u8) -> Result<(), String> {
+        let p = percent.min(100).to_string();
+        self.call("PUT", "/me/player/volume", &[("volume_percent", &p)], None).map(|_| ())
     }
 
     pub fn recent(&self) -> Result<Vec<Item>, String> {
@@ -236,6 +363,10 @@ impl Api {
             is_playing: v["is_playing"].as_bool().unwrap_or(false),
             progress_ms: v["progress_ms"].as_u64().unwrap_or(0),
             duration_ms: item["duration_ms"].as_u64().unwrap_or(0),
+            volume: (v["device"]["supports_volume"].as_bool() != Some(false))
+                .then(|| v["device"]["volume_percent"].as_u64())
+                .flatten()
+                .map(|p| p.min(100) as u8),
         }))
     }
 
@@ -268,6 +399,7 @@ impl Api {
             Action::Track { uri, .. } => json!({ "uris": [uri] }),
             Action::Context(ctx) if ctx == "spotify:collection" => return self.play_liked(&device),
             Action::Context(ctx) => json!({ "context_uri": ctx }),
+            Action::Device { .. } => return Err("That's a device, not music.".into()),
         };
         self.call("PUT", "/me/player/play", &[("device_id", &device)], Some(body)).map(|_| ())
     }
@@ -355,9 +487,48 @@ fn pick_image(images: &Value, min: u64) -> Option<String> {
         .and_then(|i| i["url"].as_str().map(str::to_owned))
 }
 
+fn artist_item(a: &Value) -> Option<Item> {
+    Some(Item {
+        title: a["name"].as_str()?.into(),
+        subtitle: "Artist".into(),
+        meta: String::new(),
+        art_url: pick_image(&a["images"], 64),
+        action: Action::Context(a["uri"].as_str()?.into()),
+    })
+}
+
+/// `with_artist`: search results name the artist; an artist's own page names the type instead.
+fn album_item(a: &Value, with_artist: bool) -> Option<Item> {
+    let year = a["release_date"].as_str().unwrap_or("").get(..4).unwrap_or("");
+    let first = if with_artist {
+        artists(a).unwrap_or_default()
+    } else {
+        match a["album_type"].as_str() {
+            Some("single") => "Single".into(),
+            Some("compilation") => "Compilation".into(),
+            _ => "Album".into(),
+        }
+    };
+    let subtitle = if year.is_empty() { first } else { format!("{first} · {year}") };
+    let n = a["total_tracks"].as_u64().unwrap_or(0);
+    Some(Item {
+        title: a["name"].as_str()?.into(),
+        subtitle,
+        meta: match n {
+            0 => String::new(),
+            1 => "1 song".into(),
+            n => format!("{n} songs"),
+        },
+        art_url: pick_image(&a["images"], 64),
+        action: Action::Context(a["uri"].as_str()?.into()),
+    })
+}
+
 fn track_item(t: &Value) -> Option<Item> {
     let uri = t["uri"].as_str()?;
-    let album = t["album"]["name"].as_str().unwrap_or("");
+    // A single's name is usually the song's own name: don't repeat it.
+    let single = t["album"]["album_type"].as_str() == Some("single");
+    let album = if single { "" } else { t["album"]["name"].as_str().unwrap_or("") };
     let artist = artists(t).unwrap_or_default();
     let ms = t["duration_ms"].as_u64().unwrap_or(0);
     Some(Item {

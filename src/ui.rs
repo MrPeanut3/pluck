@@ -1,6 +1,6 @@
 //! The popup: connects the Slint window to the Spotify API on worker threads.
 
-use crate::spotify::{Action, Api, Item, Playback, fmt_time};
+use crate::spotify::{Action, Api, DeviceKind, Item, Playback, SearchResults, fmt_time};
 use crate::{Popup, Row};
 use image::RgbaImage;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
@@ -14,27 +14,36 @@ use std::time::Duration;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 const LIKED: &str = "spotify:collection";
+/// Not a Spotify URI: marks the device list view.
+const DEVICES: &str = "pluck:devices";
 /// Rows we fetch covers for right after a list appears (about one screen).
 const FIRST_SCREEN: usize = 14;
 
 /// Bumped every time the list changes, so late results for an old list are dropped.
 static LIST_GEN: AtomicU64 = AtomicU64::new(0);
+/// Bumped on every volume key, so only the last one is sent.
+static VOL_GEN: AtomicU64 = AtomicU64::new(0);
 static ART_CACHE: OnceLock<Mutex<HashMap<String, Pixels>>> = OnceLock::new();
 
-/// An opened playlist.
+/// An opened playlist, album, artist or the device list. Views stack (artist → album).
 struct View {
     uri: String,
-    /// All its songs (the list may show a filtered part of them).
+    title: String,
+    meta: String,
+    /// All its rows (the list may show a filtered part of them).
     items: Vec<Item>,
     /// What was on screen before opening it, to restore on Back.
     prev_items: Vec<Item>,
     prev_selected: i32,
+    prev_query: String,
 }
 
 thread_local! {
     /// What the list shows right now, row for row.
     static SHOWN: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) };
-    static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
+    static VIEWS: RefCell<Vec<View>> = const { RefCell::new(Vec::new()) };
+    /// The last search's results, so Tab can switch between songs, artists and albums.
+    static SEARCH: RefCell<Option<SearchResults>> = const { RefCell::new(None) };
     /// Rows whose cover was already asked for in the current list.
     static ART_ASKED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     static PROGRESS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
@@ -63,12 +72,14 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             let generation = LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
             let text = text.trim().to_string();
             let Some(ui) = weak.upgrade() else { return };
-            let filtered = VIEW.with(|v| v.borrow().as_ref().map(|v| filter(&v.items, &text)));
+            let filtered = VIEWS.with(|v| v.borrow().last().map(|v| filter(&v.items, &text)));
             if let Some(items) = filtered {
                 show_items_now(&ui, generation, items);
                 return;
             }
             if text.is_empty() {
+                SEARCH.with(|s| s.borrow_mut().take());
+                ui.set_search_tab(0);
                 load_tab(&ui, &api, ui.get_tab());
                 return;
             }
@@ -81,8 +92,36 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
                 }
                 set_loading(&weak, true);
                 let result = api.search(&text);
-                show_items(&weak, generation, result);
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if LIST_GEN.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    match result {
+                        Ok(results) => {
+                            SEARCH.with(|s| *s.borrow_mut() = Some(results));
+                            show_search_tab(&ui, generation);
+                        }
+                        Err(e) => {
+                            ui.set_loading(false);
+                            ui.set_status(e.into());
+                        }
+                    }
+                });
             });
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        ui.on_switch_search_tab(move |tab| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_search_tab() == tab {
+                return;
+            }
+            ui.set_search_tab(tab);
+            if SEARCH.with(|s| s.borrow().is_some()) {
+                show_search_tab(&ui, LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1);
+            }
         });
     }
 
@@ -108,14 +147,40 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             let Some(item) = shown(index) else { return };
             match (&item.action, queue) {
                 (Action::Context(uri), false) => open_view(&ui, &api, uri.clone(), item.title.clone()),
-                (Action::Context(_), true) => ui.set_status("Only songs can be queued.".into()),
+                (Action::Context(_) | Action::Device { .. }, true) => {
+                    ui.set_status("Only songs can be queued.".into())
+                }
+                (Action::Device { id, .. }, false) => {
+                    let (id, name, play) = (id.clone(), item.title.clone(), ui.get_np_playing());
+                    let weak = weak.clone();
+                    let api = api.clone();
+                    ui.set_loading(true);
+                    std::thread::spawn(move || {
+                        let result = api.transfer(&id, play);
+                        let _ = weak.upgrade_in_event_loop(move |ui| {
+                            ui.set_loading(false);
+                            match result {
+                                Ok(()) => {
+                                    if top_uri().as_deref() == Some(DEVICES) {
+                                        ui.invoke_back();
+                                    }
+                                    let verb = if play { "Playing on" } else { "Now using" };
+                                    ui.set_status(format!("{verb} {name}").into());
+                                }
+                                Err(e) => ui.set_status(e.into()),
+                            }
+                        });
+                        // Spotify takes a moment to report the new device.
+                        std::thread::sleep(Duration::from_millis(600));
+                        refresh_playback(&weak, &api);
+                    });
+                }
                 (Action::Track { uri, .. }, true) => {
                     let uri = uri.clone();
                     run_action(&weak, &api, false, move |api| api.queue(&uri).map(|_| "Added to queue"));
                 }
                 (Action::Track { .. }, false) => {
-                    let in_liked = VIEW.with(|v| v.borrow().as_ref().is_some_and(|v| v.uri == LIKED));
-                    if in_liked {
+                    if top_uri().as_deref() == Some(LIKED) {
                         // Liked Songs can't be a play context: play from this song onwards.
                         let uris = SHOWN.with(|s| track_uris(&s.borrow()[index as usize..]));
                         run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
@@ -133,14 +198,15 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let api = api.clone();
         ui.on_play_context(move |index| {
-            let open = VIEW.with(|v| v.borrow().as_ref().map(|v| (v.uri.clone(), track_uris(&v.items))));
+            let open = VIEWS.with(|v| v.borrow().last().map(|v| (v.uri.clone(), track_uris(&v.items))));
             let action = match (open, shown(index)) {
+                (Some((uri, _)), _) if uri == DEVICES => return,
                 (Some((uri, uris)), _) if uri == LIKED => {
                     return run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
                 }
                 (Some((uri, _)), _) => Action::Context(uri),
-                (None, Some(item)) => item.action,
-                (None, None) => return,
+                (None, Some(item @ Item { action: Action::Context(_), .. })) => item.action,
+                (None, _) => return,
             };
             run_action(&weak, &api, true, move |api| api.play(&action).map(|_| ""));
         });
@@ -150,13 +216,54 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_back(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(view) = VIEW.with(|v| v.borrow_mut().take()) else { return };
+            let Some(view) = VIEWS.with(|v| v.borrow_mut().pop()) else { return };
             let generation = LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-            ui.set_view_title("".into());
-            ui.set_view_meta("".into());
-            ui.set_query("".into());
+            let (title, meta) = VIEWS.with(|v| {
+                v.borrow().last().map(|v| (v.title.clone(), v.meta.clone())).unwrap_or_default()
+            });
+            ui.set_view_title(title.into());
+            ui.set_view_meta(meta.into());
+            ui.set_view_playable(top_uri().as_deref() != Some(DEVICES));
+            ui.set_query(view.prev_query.into());
             show_items_now(&ui, generation, view.prev_items);
             ui.invoke_select_index(view.prev_selected);
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        let api = api.clone();
+        ui.on_open_devices(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if top_uri().as_deref() != Some(DEVICES) {
+                open_view(&ui, &api, DEVICES.into(), "Devices".into());
+            }
+        });
+    }
+
+    // Ctrl+Up/Down or scrolling the now-playing card. Shown at once, sent once keys stop.
+    {
+        let weak = ui.as_weak();
+        let api = api.clone();
+        ui.on_change_volume(move |delta| {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_np_has_volume() {
+                return;
+            }
+            let volume = (ui.get_np_volume() + delta).clamp(0, 100);
+            ui.set_np_volume(volume);
+            let generation = VOL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            let weak = weak.clone();
+            let api = api.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                if VOL_GEN.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if let Err(e) = api.set_volume(volume as u8) {
+                    let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(e.into()));
+                }
+            });
         });
     }
 
@@ -232,6 +339,35 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
     ui.run()
 }
 
+fn top_uri() -> Option<String> {
+    VIEWS.with(|v| v.borrow().last().map(|v| v.uri.clone()))
+}
+
+fn show_search_tab(ui: &Popup, generation: u64) {
+    let tab = ui.get_search_tab();
+    let items = SEARCH.with(|s| {
+        s.borrow().as_ref().map(|r| match tab {
+            1 => r.artists.clone(),
+            2 => r.albums.clone(),
+            _ => r.songs.clone(),
+        })
+    });
+    show_items_now(ui, generation, items.unwrap_or_default());
+}
+
+fn row_kind(action: &Action) -> i32 {
+    match action {
+        Action::Track { .. } => 0,
+        Action::Context(c) if c == LIKED => 2,
+        Action::Context(c) if c.starts_with("spotify:album:") => 3,
+        Action::Context(c) if c.starts_with("spotify:artist:") => 4,
+        Action::Context(_) => 1,
+        Action::Device { kind: DeviceKind::Computer, .. } => 5,
+        Action::Device { kind: DeviceKind::Phone, .. } => 6,
+        Action::Device { kind: DeviceKind::Speaker, .. } => 7,
+    }
+}
+
 fn shown(index: i32) -> Option<Item> {
     SHOWN.with(|s| s.borrow().get(usize::try_from(index).ok()?).cloned())
 }
@@ -241,7 +377,7 @@ fn track_uris(items: &[Item]) -> Vec<String> {
         .iter()
         .filter_map(|i| match &i.action {
             Action::Track { uri, .. } => Some(uri.clone()),
-            Action::Context(_) => None,
+            _ => None,
         })
         .take(100)
         .collect()
@@ -291,16 +427,20 @@ fn run_action(
 fn open_view(ui: &Popup, api: &Arc<Api>, uri: String, title: String) {
     let generation = LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let prev_items = SHOWN.with(|s| s.borrow().clone());
-    VIEW.with(|v| {
-        *v.borrow_mut() = Some(View {
+    VIEWS.with(|v| {
+        v.borrow_mut().push(View {
             uri: uri.clone(),
+            title: title.clone(),
+            meta: String::new(),
             items: Vec::new(),
             prev_items,
             prev_selected: ui.get_selected(),
+            prev_query: ui.get_query().into(),
         })
     });
     ui.set_view_title(title.into());
     ui.set_view_meta("".into());
+    ui.set_view_playable(uri != DEVICES);
     ui.set_query("".into());
     ui.set_status("".into());
     ui.set_rows(ModelRc::new(VecModel::<Row>::default()));
@@ -310,7 +450,15 @@ fn open_view(ui: &Popup, api: &Arc<Api>, uri: String, title: String) {
     let weak = ui.as_weak();
     let api = api.clone();
     std::thread::spawn(move || {
-        let result = api.playlist_tracks(&uri);
+        let (result, noun) = if uri == DEVICES {
+            (api.devices(), "devices")
+        } else if uri.starts_with("spotify:album:") {
+            (api.album_tracks(&uri), "songs")
+        } else if uri.starts_with("spotify:artist:") {
+            (api.artist_albums(&uri), "releases")
+        } else {
+            (api.playlist_tracks(&uri), "songs")
+        };
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if LIST_GEN.load(Ordering::SeqCst) != generation {
                 return; // went back or typed meanwhile
@@ -318,10 +466,15 @@ fn open_view(ui: &Popup, api: &Arc<Api>, uri: String, title: String) {
             ui.set_loading(false);
             match result {
                 Ok(items) => {
-                    ui.set_view_meta(format!("{} songs", items.len()).into());
-                    VIEW.with(|v| {
-                        if let Some(v) = v.borrow_mut().as_mut() {
+                    let meta = match items.len() {
+                        1 => format!("1 {}", noun.trim_end_matches('s')),
+                        n => format!("{n} {noun}"),
+                    };
+                    ui.set_view_meta(meta.as_str().into());
+                    VIEWS.with(|v| {
+                        if let Some(v) = v.borrow_mut().last_mut() {
                             v.items = items.clone();
+                            v.meta = meta;
                         }
                     });
                     show_items_now(&ui, generation, items);
@@ -374,11 +527,7 @@ fn show_items_now(ui: &Popup, generation: u64, items: Vec<Item>) {
                 meta: i.meta.as_str().into(),
                 has_art: art.is_some(),
                 art: art.map(Image::from_rgba8).unwrap_or_default(),
-                kind: match &i.action {
-                    Action::Track { .. } => 0,
-                    Action::Context(c) if c == LIKED => 2,
-                    Action::Context(_) => 1,
-                },
+                kind: row_kind(&i.action),
             }
         })
         .collect();
@@ -509,6 +658,8 @@ fn show_playback(
     ui.set_np_artist(pb.artist.into());
     ui.set_np_device(pb.device.into());
     ui.set_np_playing(pb.is_playing);
+    ui.set_np_has_volume(pb.volume.is_some());
+    ui.set_np_volume(pb.volume.map(i32::from).unwrap_or(0));
     ui.set_has_np_art(art.is_some());
     if let Some(art) = art {
         ui.set_np_art(Image::from_rgba8(art));

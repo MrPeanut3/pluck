@@ -8,7 +8,8 @@ export struct Row {
     meta: string,
     art: image,
     has-art: bool,
-    // 0 track, 1 playlist, 2 liked songs
+    // 0 track, 1 playlist, 2 liked songs, 3 album, 4 artist,
+    // 5 computer, 6 phone, 7 speaker (devices)
     kind: int,
 }
 
@@ -32,6 +33,13 @@ global Icons {
     out property <string> chevron-right: "M 9 18 L 15 12 L 9 6";
     out property <string> music: "M 9 18 L 9 5 L 21 3 L 21 16 M 9 18 A 3 3 0 1 1 3 18 A 3 3 0 1 1 9 18 Z M 21 16 A 3 3 0 1 1 15 16 A 3 3 0 1 1 21 16 Z";
     out property <string> list-music: "M 21 15 L 21 6 M 21 15.5 A 2.5 2.5 0 1 1 16 15.5 A 2.5 2.5 0 1 1 21 15.5 Z M 12 12 L 3 12 M 16 6 L 3 6 M 12 18 L 3 18";
+    out property <string> disc: "M 22 12 A 10 10 0 1 1 2 12 A 10 10 0 1 1 22 12 Z M 14 12 A 2 2 0 1 1 10 12 A 2 2 0 1 1 14 12 Z";
+    out property <string> user: "M 16 7 A 4 4 0 1 1 8 7 A 4 4 0 1 1 16 7 Z M 19 21 L 19 19 A 4 4 0 0 0 15 15 L 9 15 A 4 4 0 0 0 5 19 L 5 21";
+    out property <string> monitor: "M 4 3 L 20 3 A 2 2 0 0 1 22 5 L 22 15 A 2 2 0 0 1 20 17 L 4 17 A 2 2 0 0 1 2 15 L 2 5 A 2 2 0 0 1 4 3 Z M 8 21 L 16 21 M 12 17 L 12 21";
+    out property <string> smartphone: "M 7 2 L 17 2 A 2 2 0 0 1 19 4 L 19 20 A 2 2 0 0 1 17 22 L 7 22 A 2 2 0 0 1 5 20 L 5 4 A 2 2 0 0 1 7 2 Z M 12 18 L 12.01 18";
+    out property <string> speaker: "M 6 2 L 18 2 A 2 2 0 0 1 20 4 L 20 20 A 2 2 0 0 1 18 22 L 6 22 A 2 2 0 0 1 4 20 L 4 4 A 2 2 0 0 1 6 2 Z M 16 14 A 4 4 0 1 1 8 14 A 4 4 0 1 1 16 14 Z M 12 6 L 12.01 6";
+    out property <string> volume: "M 11 5 L 6 9 L 2 9 L 2 15 L 6 15 L 11 19 Z M 15.54 8.46 A 5 5 0 0 1 15.54 15.53 M 19.07 4.93 A 10 10 0 0 1 19.07 19.07";
+    out property <string> volume-x: "M 11 5 L 6 9 L 2 9 L 2 15 L 6 15 L 11 19 Z M 22 9 L 16 15 M 16 9 L 22 15";
     out property <string> heart: "M 19 14 C 20.49 12.54 22 10.79 22 8.5 A 5.5 5.5 0 0 0 16.5 3 C 14.74 3 13.5 3.5 12 5 C 10.5 3.5 9.26 3 7.5 3 A 5.5 5.5 0 0 0 2 8.5 C 2 10.8 3.5 12.55 5 14 L 12 21 Z";
 }
 
@@ -58,7 +66,10 @@ component IconButton inherits Rectangle {
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
-    background: ta.pressed ? #ffffff2a : ta.has-hover ? #ffffff16 : root.fill-color;
+    // Filled buttons dim a little on hover; bare ones get a faint backdrop.
+    background: root.fill-color == transparent
+        ? (ta.pressed ? #ffffff2a : ta.has-hover ? #ffffff16 : transparent)
+        : (ta.pressed ? root.fill-color.darker(0.25) : ta.has-hover ? root.fill-color.darker(0.1) : root.fill-color);
     animate background { duration: 120ms; }
     Icon {
         icon: root.icon;
@@ -167,6 +178,44 @@ component PlayPill inherits Rectangle {
     }
 }
 
+// The device music plays on, in the now-playing card. Click: pick another.
+component DeviceChip inherits Rectangle {
+    in property <string> name;
+    callback clicked;
+    height: 20px;
+    width: Math.min(row.preferred-width, 170px);
+    border-radius: 10px;
+    background: ta.pressed ? #ffffff22 : ta.has-hover ? #ffffff16 : #ffffff0a;
+    animate background { duration: 120ms; }
+    row := HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 9px;
+        spacing: 5px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                icon: Icons.speaker;
+                tint: Theme.dim;
+                width: 11px;
+                height: 11px;
+                stroke-width: 2.4px;
+            }
+        }
+        Text {
+            text: root.name;
+            font-size: 11px;
+            font-weight: 500;
+            color: ta.has-hover ? Theme.text : Theme.dim;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component RowItem inherits Rectangle {
     in property <Row> data;
     in property <bool> selected;
@@ -200,7 +249,7 @@ component RowItem inherits Rectangle {
             Rectangle {
                 width: 40px;
                 height: 40px;
-                border-radius: root.data.kind == 0 ? 6px : 8px;
+                border-radius: root.data.kind == 4 ? 20px : root.data.kind == 0 ? 6px : 8px;
                 clip: true;
                 background: root.data.kind == 2 ? root.accent.with-alpha(0.35) : #ffffff0f;
                 if root.data.has-art: Image {
@@ -210,9 +259,16 @@ component RowItem inherits Rectangle {
                     image-fit: cover;
                 }
                 if !root.data.has-art: Icon {
-                    icon: root.data.kind == 2 ? Icons.heart : root.data.kind == 1 ? Icons.list-music : Icons.music;
+                    icon: root.data.kind == 2 ? Icons.heart
+                        : root.data.kind == 1 ? Icons.list-music
+                        : root.data.kind == 3 ? Icons.disc
+                        : root.data.kind == 4 ? Icons.user
+                        : root.data.kind == 5 ? Icons.monitor
+                        : root.data.kind == 6 ? Icons.smartphone
+                        : root.data.kind == 7 ? Icons.speaker
+                        : Icons.music;
                     filled: root.data.kind == 2;
-                    tint: root.data.kind == 2 ? Theme.text : Theme.faint;
+                    tint: root.data.kind == 2 ? Theme.text : root.data.kind >= 5 ? Theme.dim : Theme.faint;
                     width: 18px;
                     height: 18px;
                 }
@@ -242,8 +298,8 @@ component RowItem inherits Rectangle {
             font-size: 12px;
             vertical-alignment: center;
         }
-        // Playlists: a play button (whole playlist) and a chevron (opens it).
-        if root.data.kind != 0: Rectangle {
+        // Playlists, albums, artists: a play button (all of it) and a chevron (opens it).
+        if root.data.kind >= 1 && root.data.kind <= 4: Rectangle {
             width: 30px;
             play := IconButton {
                 visible: root.selected || ta.has-hover || self.hovered;
@@ -254,7 +310,7 @@ component RowItem inherits Rectangle {
                 clicked => { root.play-clicked(); }
             }
         }
-        if root.data.kind != 0: VerticalLayout {
+        if root.data.kind >= 1 && root.data.kind <= 4: VerticalLayout {
             alignment: center;
             Icon {
                 icon: Icons.chevron-right;
@@ -286,12 +342,16 @@ export component Popup inherits Window {
     in property <image> np-art;
     in property <bool> has-np-art;
     in-out property <bool> np-playing;
+    in-out property <int> np-volume;
+    in property <bool> np-has-volume;
     in property <float> np-progress;
     in property <string> np-time;
 
     in property <[Row]> rows;
     in-out property <int> selected: 0;
     in property <int> tab: 0;
+    // While searching: 0 songs, 1 artists, 2 albums.
+    in-out property <int> search-tab: 0;
     in property <string> status;
     in property <bool> loading;
     in-out property <string> query;
@@ -299,8 +359,11 @@ export component Popup inherits Window {
     // Set while a playlist is open.
     in property <string> view-title;
     in property <string> view-meta;
+    // False for the device list (nothing to play).
+    in property <bool> view-playable: true;
     property <bool> in-view: root.view-title != "";
-    property <int> selected-kind: root.rows[root.selected].kind;
+    property <int> selected-kind: root.rows.length == 0 ? -1 : root.rows[root.selected].kind;
+    property <bool> selected-opens: root.selected-kind >= 1 && root.selected-kind <= 4;
 
     callback query-edited(string);
     callback activate(int, bool);
@@ -310,6 +373,9 @@ export component Popup inherits Window {
     callback toggle-play();
     callback skip(bool);
     callback switch-tab(int);
+    callback switch-search-tab(int);
+    callback open-devices();
+    callback change-volume(int);
     callback dismiss();
 
     // Only the rows on screen exist, so long playlists stay cheap.
@@ -364,6 +430,18 @@ export component Popup inherits Window {
                 }
                 return accept;
             }
+            if (event.modifiers.control && event.text == Key.UpArrow) {
+                root.change-volume(5);
+                return accept;
+            }
+            if (event.modifiers.control && event.text == Key.DownArrow) {
+                root.change-volume(-5);
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "d" || event.text == "D")) {
+                root.open-devices();
+                return accept;
+            }
             if (event.text == Key.DownArrow) {
                 root.move(1);
                 return accept;
@@ -388,7 +466,7 @@ export component Popup inherits Window {
                 }
                 return accept;
             }
-            if (root.query == "" && !root.in-view && root.selected-kind != 0 && event.text == Key.RightArrow) {
+            if (root.query == "" && root.selected-opens && event.text == Key.RightArrow) {
                 root.activate(root.selected, false);
                 return accept;
             }
@@ -397,8 +475,13 @@ export component Popup inherits Window {
                 return accept;
             }
             if (event.text == Key.Tab || event.text == Key.Backtab) {
-                if (root.query == "" && !root.in-view) {
+                if (root.in-view) {
+                } else if (root.query == "") {
                     root.switch-tab(root.tab == 0 ? 1 : 0);
+                } else {
+                    // Shift+Tab arrives as Tab with shift held, not as Backtab.
+                    let back = event.text == Key.Backtab || event.modifiers.shift;
+                    root.switch-search-tab(Math.mod(root.search-tab + (back ? 2 : 1), 3));
                 }
                 return accept;
             }
@@ -480,6 +563,17 @@ export component Popup inherits Window {
                 background: #ffffff09;
                 border-width: 1px;
                 border-color: #ffffff10;
+                // Scroll anywhere on the card to change volume.
+                TouchArea {
+                    scroll-event(e) => {
+                        if (e.delta-y > 0) {
+                            root.change-volume(5);
+                        } else if (e.delta-y < 0) {
+                            root.change-volume(-5);
+                        }
+                        accept
+                    }
+                }
                 HorizontalLayout {
                     padding: 12px;
                     spacing: 14px;
@@ -507,11 +601,20 @@ export component Popup inherits Window {
                             color: Theme.text;
                             overflow: elide;
                         }
-                        Text {
-                            text: root.np-device == "" ? root.np-artist : root.np-artist + "  ·  " + root.np-device;
-                            font-size: 12px;
-                            color: Theme.dim;
-                            overflow: elide;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.np-artist;
+                                font-size: 12px;
+                                color: Theme.dim;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            if root.np-device != "": DeviceChip {
+                                name: root.np-device;
+                                clicked => { root.open-devices(); }
+                            }
                         }
                         HorizontalLayout {
                             spacing: 10px;
@@ -537,11 +640,33 @@ export component Popup inherits Window {
                                 text: root.np-time;
                                 font-size: 11px;
                                 color: Theme.faint;
+                                vertical-alignment: center;
+                            }
+                            if root.np-has-volume: HorizontalLayout {
+                                spacing: 4px;
+                                padding-left: 4px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon {
+                                        icon: root.np-volume == 0 ? Icons.volume-x : Icons.volume;
+                                        tint: Theme.faint;
+                                        width: 12px;
+                                        height: 12px;
+                                    }
+                                }
+                                Text {
+                                    min-width: 28px;
+                                    text: root.np-volume + "%";
+                                    font-size: 11px;
+                                    color: Theme.faint;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
                     VerticalLayout {
                         alignment: center;
+                        horizontal-stretch: 0;
                         HorizontalLayout {
                             spacing: 4px;
                             alignment: center;
@@ -589,12 +714,23 @@ export component Popup inherits Window {
                     accent: root.accent;
                     clicked => { root.switch-tab(1); }
                 }
-                if !root.in-view && root.query != "": Text {
-                    text: "Songs";
-                    font-size: 12px;
-                    font-weight: 600;
-                    color: Theme.dim;
-                    vertical-alignment: center;
+                if !root.in-view && root.query != "": Pill {
+                    label: "Songs";
+                    active: root.search-tab == 0;
+                    accent: root.accent;
+                    clicked => { root.switch-search-tab(0); }
+                }
+                if !root.in-view && root.query != "": Pill {
+                    label: "Artists";
+                    active: root.search-tab == 1;
+                    accent: root.accent;
+                    clicked => { root.switch-search-tab(1); }
+                }
+                if !root.in-view && root.query != "": Pill {
+                    label: "Albums";
+                    active: root.search-tab == 2;
+                    accent: root.accent;
+                    clicked => { root.switch-search-tab(2); }
                 }
                 if root.in-view: IconButton {
                     icon: Icons.chevron-left;
@@ -619,7 +755,7 @@ export component Popup inherits Window {
                     color: Theme.faint;
                     vertical-alignment: center;
                 }
-                if root.in-view: PlayPill {
+                if root.in-view && root.view-playable: PlayPill {
                     accent: root.accent;
                     clicked => { root.play-context(-1); }
                 }
@@ -663,17 +799,18 @@ export component Popup inherits Window {
             HorizontalLayout {
                 height: 22px;
                 spacing: 16px;
-                Hint {
+                if root.selected-kind >= 0: Hint {
                     key: "Enter";
-                    label: root.selected-kind == 0 ? "Play" : "Open";
+                    label: root.selected-kind == 0 ? "Play" : root.selected-kind >= 5 ? "Play here" : "Open";
                 }
-                if root.selected-kind != 0 || root.in-view: Hint {
+                if root.selected-opens || (root.in-view && root.view-playable): Hint {
                     key: "Ctrl Enter";
-                    label: root.in-view ? "Play all" : "Play";
+                    label: root.in-view && !root.selected-opens ? "Play all" : "Play";
                 }
                 if root.selected-kind == 0: Hint { key: "Shift Enter"; label: "Queue"; }
                 if root.in-view: Hint { key: "Esc"; label: "Back"; }
-                if !root.in-view: Hint { key: "Tab"; label: "Recent / Playlists"; }
+                if !root.in-view: Hint { key: "Tab"; label: root.query == "" ? "Recent / Playlists" : "Songs / Artists / Albums"; }
+                if root.view-playable && root.status == "": Hint { key: "Ctrl D"; label: "Devices"; }
                 Rectangle { horizontal-stretch: 1; }
                 if root.status != "" && root.rows.length > 0: Text {
                     text: root.status;
