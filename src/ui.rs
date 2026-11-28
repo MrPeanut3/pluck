@@ -1,8 +1,9 @@
 //! The popup: connects the Slint window to the Spotify API on worker threads.
 
+use crate::lyrics::{self, Lyrics};
 use crate::settings::Settings;
 use crate::spotify::{Action, Api, Item, Playback, SearchResults, fmt_time};
-use crate::{MenuRow, Popup, Pos, Row};
+use crate::{LyricLine, MenuRow, Popup, Pos, Row};
 use image::RgbaImage;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::{Cell, RefCell};
@@ -71,6 +72,12 @@ thread_local! {
     /// Rows whose cover was already asked for in the current list.
     static ART_ASKED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     static PROGRESS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// Lyrics of the playing song: (title + artist it's for, the lyrics if any).
+    static LYRICS: RefCell<(String, Option<Lyrics>)> = const { RefCell::new((String::new(), None)) };
+    /// Lyrics window: the line shown as being sung (-2: nothing shown yet), and the first
+    /// line shown for lyrics without times.
+    static LYRIC_AT: Cell<i64> = const { Cell::new(-2) };
+    static LYRIC_SCROLL: Cell<usize> = const { Cell::new(0) };
     static PREFS: RefCell<Settings> = RefCell::new(Settings::load());
     /// What each side window's rows do, row for row (indexed by Pane).
     static ACTIONS: RefCell<[Vec<MenuAction>; 3]> = const { RefCell::new([Vec::new(), Vec::new(), Vec::new()]) };
@@ -351,6 +358,14 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
+        ui.on_lyrics_scroll(move |n| {
+            let Some(ui) = weak.upgrade() else { return };
+            LYRIC_SCROLL.set((LYRIC_SCROLL.get() as i64 + i64::from(n)).max(0) as usize);
+            show_lyrics_view(&ui, true);
+        });
+    }
+    {
+        let weak = ui.as_weak();
         ui.on_focus_direction(move |dir| {
             let Some(ui) = weak.upgrade() else {
                 return "".into();
@@ -588,6 +603,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
                 let pos = (pos + 1000).min(dur);
                 PROGRESS.set((pos, dur));
                 ui.set_np_jump(false);
+                show_lyrics_view(&ui, false);
                 show_progress(&ui, pos, dur);
             },
         );
@@ -716,7 +732,109 @@ impl Pane {
 }
 
 /// Fills the side windows that are on, once the windows above the bar open.
+/// Fetches the playing song's lyrics (once per song) and shows them.
+fn load_lyrics(ui: &Popup) {
+    if !ui.get_show_lyrics() {
+        return;
+    }
+    let Some(now) = NOW.with(|n| n.borrow().clone()) else {
+        ui.set_lyrics_lines(ModelRc::default());
+        ui.set_lyrics_status("Nothing is playing.".into());
+        return;
+    };
+    let key = format!("{}\u{1f}{}", now.title, now.artist);
+    if LYRICS.with(|l| l.borrow().0 == key) {
+        show_lyrics_view(ui, true);
+        return;
+    }
+    LYRICS.with(|l| *l.borrow_mut() = (key.clone(), None));
+    LYRIC_SCROLL.set(0);
+    ui.set_lyrics_lines(ModelRc::default());
+    ui.set_lyrics_meta("".into());
+    ui.set_lyrics_status("Loading…".into());
+    let artist = now.artist_link.map(|a| a.1).unwrap_or(now.artist);
+    let album = now.album.map(|a| a.1).unwrap_or_default();
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = lyrics::fetch(&now.title, &artist, &album, now.duration_ms);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if LYRICS.with(|l| l.borrow().0 != key) {
+                return; // the song changed meanwhile
+            }
+            match result {
+                Ok(found) => {
+                    LYRICS.with(|l| l.borrow_mut().1 = found);
+                    show_lyrics_view(&ui, true);
+                }
+                Err(e) => ui.set_lyrics_status(e.into()),
+            }
+        });
+    });
+}
+
+/// Fills the Lyrics window: synced lyrics around the line being sung, plain ones from the
+/// scroll position. Only redraws when the line changes, unless `force`.
+fn show_lyrics_view(ui: &Popup, force: bool) {
+    if !ui.get_show_lyrics() {
+        return;
+    }
+    LYRICS.with(|l| {
+        let l = l.borrow();
+        let Some(ly) = &l.1 else {
+            if !l.0.is_empty() && force {
+                ui.set_lyrics_lines(ModelRc::default());
+                ui.set_lyrics_status("No lyrics for this song.".into());
+            }
+            return;
+        };
+        let (lines, at): (Vec<LyricLine>, i64) = if ly.synced.is_empty() {
+            let from = LYRIC_SCROLL.get().min(ly.plain.len().saturating_sub(1));
+            let lines = ly.plain[from..]
+                .iter()
+                .take(40)
+                .map(|t| LyricLine {
+                    text: t.as_str().into(),
+                    state: 2,
+                })
+                .collect();
+            (lines, -1 - from as i64)
+        } else {
+            let cur = lyrics::current_line(&ly.synced, PROGRESS.get().0);
+            let start = cur.map(|c| c.saturating_sub(2)).unwrap_or(0);
+            let lines = ly.synced[start..]
+                .iter()
+                .take(14)
+                .enumerate()
+                .map(|(i, (_, t))| LyricLine {
+                    text: t.as_str().into(),
+                    state: match cur.map(|c| (start + i).cmp(&c)) {
+                        Some(std::cmp::Ordering::Less) => 0,
+                        Some(std::cmp::Ordering::Equal) => 1,
+                        _ => 2,
+                    },
+                })
+                .collect();
+            (lines, cur.map(|c| c as i64).unwrap_or(-1))
+        };
+        if !force && LYRIC_AT.get() == at {
+            return;
+        }
+        LYRIC_AT.set(at);
+        ui.set_lyrics_meta(
+            if ly.synced.is_empty() {
+                "not synced"
+            } else {
+                ""
+            }
+            .into(),
+        );
+        ui.set_lyrics_status("".into());
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from(lines)));
+    });
+}
+
 fn load_panes(ui: &Popup, api: &Arc<Api>) {
+    load_lyrics(ui);
     if ui.get_show_song() && !ui.get_song_sub() {
         show_song_menu(ui);
         check_liked(ui, api);
@@ -935,6 +1053,7 @@ fn show_settings_menu(ui: &Popup) {
             row("Song window", on_off(p.song_window), "song_window"),
             row("Queue window", on_off(p.queue_window), "queue_window"),
             row("Volume window", on_off(p.volume_window), "volume_window"),
+            row("Lyrics window", on_off(p.lyrics_window), "lyrics_window"),
             row("Close after picking", on_off(p.close_after_pick), "close"),
             row("Open on", p.open_on_label().into(), "open_on"),
             row("Volume step", format!("{}%", p.volume_step), "volume_step"),
@@ -960,16 +1079,25 @@ fn show_settings_menu(ui: &Popup) {
 
 /// Shows or hides the side windows as the settings say.
 fn apply_window_prefs(ui: &Popup) {
-    let (song, queue, volume) = PREFS.with(|p| {
+    let (song, queue, volume, lyrics) = PREFS.with(|p| {
         let p = p.borrow();
-        (p.song_window, p.queue_window, p.volume_window)
+        (
+            p.song_window,
+            p.queue_window,
+            p.volume_window,
+            p.lyrics_window,
+        )
     });
     ui.set_show_song(song);
     ui.set_show_queue(queue);
     ui.set_show_volume(volume);
+    ui.set_show_lyrics(lyrics);
     apply_layout(ui);
     let focus = ui.get_active_window();
-    if (focus == "song" && !song) || (focus == "queue" && !queue) || (focus == "volume" && !volume)
+    if (focus == "song" && !song)
+        || (focus == "queue" && !queue)
+        || (focus == "volume" && !volume)
+        || (focus == "lyrics" && !lyrics)
     {
         ui.set_active_window("".into());
     }
@@ -1089,6 +1217,9 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, pane: Pane, index: i32, action: Men
             apply_window_prefs(ui);
             if !was_queue && ui.get_show_queue() {
                 load_queue(ui, api);
+            }
+            if key == "lyrics_window" {
+                load_lyrics(ui);
             }
             if key == "song_window" && ui.get_show_song() {
                 show_song_menu(ui);
@@ -1493,6 +1624,7 @@ fn show_playback(
         if !ui.get_song_sub() {
             show_song_menu(ui);
         }
+        load_lyrics(ui);
         if ui.get_expanded()
             && let Some(api) = API.get()
         {
@@ -1625,7 +1757,12 @@ const GAP: f32 = 12.0;
 /// The grid windows snap to: columns and rows across the screen.
 const COLS: i32 = 12;
 const ROWS: i32 = 8;
-const WINDOWS: [&str; 6] = ["bar", "song", "queue", "volume", "main", "settings"];
+const WINDOWS: [&str; 7] = [
+    "bar", "song", "queue", "volume", "main", "lyrics", "settings",
+];
+
+/// Which side windows are on: Song, Queue, Volume, Lyrics.
+type Sides = (bool, bool, bool, bool);
 
 /// A window's place in the grid: column, row, columns wide, rows tall.
 type Cells = (i32, i32, i32, i32);
@@ -1677,13 +1814,13 @@ fn own_offset() -> Option<(f32, f32)> {
 }
 
 /// How many cells a window covers. The bar is as wide as the default row above it.
-fn span(sides: (bool, bool, bool), name: &str) -> (i32, i32) {
+fn span(sides: Sides, name: &str) -> (i32, i32) {
     SPANS
         .with(|s| s.borrow().get(name).copied())
         .unwrap_or_else(|| default_span(sides, name))
 }
 
-fn default_span(sides: (bool, bool, bool), name: &str) -> (i32, i32) {
+fn default_span(sides: Sides, name: &str) -> (i32, i32) {
     match name {
         "main" => (4, 4),
         "volume" => (1, 4),
@@ -1697,21 +1834,24 @@ fn span_limits(name: &str) -> ((i32, i32), (i32, i32)) {
     match name {
         "main" => ((3, 3), (8, 6)),
         "volume" => ((1, 2), (2, 6)),
+        "lyrics" => ((2, 2), (6, 6)),
         "bar" => ((4, 1), (COLS, 1)),
         "queue" => ((2, 2), (4, 6)),
         _ => ((2, 3), (4, 6)),
     }
 }
 
-fn bar_cols((song, queue, volume): (bool, bool, bool)) -> i32 {
-    (4 + 2 * i32::from(song) + 2 * i32::from(queue) + i32::from(volume)).clamp(4, COLS)
+fn bar_cols((song, queue, volume, lyrics): Sides) -> i32 {
+    (4 + 2 * i32::from(song) + 2 * i32::from(queue) + i32::from(volume) + 2 * i32::from(lyrics))
+        .clamp(4, COLS)
 }
 
-fn sides(ui: &Popup) -> (bool, bool, bool) {
+fn sides(ui: &Popup) -> Sides {
     (
         ui.get_show_song(),
         ui.get_show_queue(),
         ui.get_show_volume(),
+        ui.get_show_lyrics(),
     )
 }
 
@@ -1723,6 +1863,7 @@ fn shown_windows(ui: &Popup) -> Vec<&'static str> {
             "song" => ui.get_show_song(),
             "queue" => ui.get_show_queue(),
             "volume" => ui.get_show_volume(),
+            "lyrics" => ui.get_show_lyrics(),
             "settings" => ui.get_settings_open() || ui.get_editing(),
             _ => true,
         })
@@ -1732,11 +1873,11 @@ fn shown_windows(ui: &Popup) -> Vec<&'static str> {
 /// The default layout: the side windows and the main one in a row with the bar under it,
 /// centred in the grid (Settings right of the main window, or left of the row if no room).
 fn default_cells(
-    sides: (bool, bool, bool),
+    sides: Sides,
     settings: bool,
     (cols, rows): Dims,
 ) -> Vec<(&'static str, (i32, i32))> {
-    let (song, queue, volume) = sides;
+    let (song, queue, volume, lyrics) = sides;
     let row = bar_cols(sides) + if settings { 2 } else { 0 };
     let c0 = ((cols - row) / 2).max(0);
     let r0 = ((rows - 5) / 2).max(0);
@@ -1744,17 +1885,18 @@ fn default_cells(
     let queue_c = song_c + 2 * i32::from(song);
     let volume_c = queue_c + 2 * i32::from(queue);
     let main_c = volume_c + i32::from(volume);
-    let settings_c = if main_c + 4 + 2 <= cols {
-        main_c + 4
-    } else {
-        (c0 - 2).max(0)
-    };
+    let lyrics_c = main_c + 4;
+    let after = lyrics_c + 2 * i32::from(lyrics);
+    // Settings goes at the end of the row; with no room it sits over the row's right end
+    // (it opens on top, and only for a moment).
+    let settings_c = if after + 2 <= cols { after } else { cols - 2 };
     vec![
         ("bar", (c0, r0 + 4)),
         ("song", (song_c, r0)),
         ("queue", (queue_c, r0)),
         ("volume", (volume_c, r0)),
         ("main", (main_c, r0)),
+        ("lyrics", (lyrics_c, r0)),
         ("settings", (settings_c, r0)),
     ]
 }
@@ -1797,7 +1939,7 @@ fn clamp_cell((c, r): (i32, i32), span: (i32, i32), (cols, rows): Dims) -> (i32,
 fn settle(
     places: &mut HashMap<&'static str, (i32, i32)>,
     names: &[&'static str],
-    sides: (bool, bool, bool),
+    sides: Sides,
     moved: Option<&str>,
     dims: Dims,
 ) {
@@ -1805,7 +1947,9 @@ fn settle(
     if let Some(m) = moved.and_then(|m| names.iter().find(|n| **n == m)) {
         order.push(m);
     }
-    for n in ["main", "bar", "song", "queue", "volume", "settings"] {
+    for n in [
+        "main", "bar", "song", "queue", "volume", "lyrics", "settings",
+    ] {
         if names.contains(&n) && !order.contains(&n) {
             order.push(n);
         }
@@ -1890,6 +2034,9 @@ fn apply_cells(ui: &Popup) {
     let (w, h) = size("settings");
     ui.set_settings_w(w);
     ui.set_settings_h(h);
+    let (w, h) = size("lyrics");
+    ui.set_lyrics_w(w);
+    ui.set_lyrics_h(h);
     let (w, h) = size("volume");
     ui.set_volume_w(w);
     ui.set_volume_h(h);
@@ -1935,6 +2082,10 @@ fn set_pos(ui: &Popup, name: &str, (x, y): (f32, f32)) {
         "main" => {
             ui.set_main_x(x);
             ui.set_main_y(y);
+        }
+        "lyrics" => {
+            ui.set_lyrics_x(x);
+            ui.set_lyrics_y(y);
         }
         _ => {
             ui.set_settings_x(x);
@@ -2118,6 +2269,7 @@ fn mark_blocked(ui: &Popup) {
     ui.set_queue_blocked(blocked("queue"));
     ui.set_volume_blocked(blocked("volume"));
     ui.set_main_blocked(blocked("main"));
+    ui.set_lyrics_blocked(blocked("lyrics"));
     ui.set_settings_blocked(blocked("settings"));
 }
 
@@ -2125,7 +2277,7 @@ fn mark_blocked(ui: &Popup) {
 mod tests {
     use super::*;
 
-    const ALL: (bool, bool, bool) = (true, true, true);
+    const ALL: Sides = (true, true, true, true);
 
     fn cells_of(places: &HashMap<&'static str, (i32, i32)>, n: &str) -> Cells {
         let (c, r) = places[n];
@@ -2161,11 +2313,32 @@ mod tests {
 
     #[test]
     fn the_default_layout_fits_with_settings_open() {
+        // Every window on: the row is 11 wide, Settings sits over its right end.
         let d: HashMap<_, _> = default_cells(ALL, true, DIMS).into_iter().collect();
         assert!(d["settings"].0 + 2 <= COLS);
-        no_overlaps(&d, &WINDOWS);
-        let d: HashMap<_, _> = default_cells(ALL, false, DIMS).into_iter().collect();
-        no_overlaps(&d, &["bar", "song", "queue", "volume", "main"]);
+        no_overlaps(&d, &["bar", "song", "queue", "volume", "main", "lyrics"]);
+        // Without lyrics there's room for Settings at the end of the row.
+        let no_lyrics = (true, true, true, false);
+        let d: HashMap<_, _> = default_cells(no_lyrics, true, DIMS).into_iter().collect();
+        for a in ["bar", "song", "queue", "volume", "main", "settings"] {
+            for b in ["bar", "song", "queue", "volume", "main", "settings"] {
+                if a != b {
+                    let ca = (
+                        d[a].0,
+                        d[a].1,
+                        default_span(no_lyrics, a).0,
+                        default_span(no_lyrics, a).1,
+                    );
+                    let cb = (
+                        d[b].0,
+                        d[b].1,
+                        default_span(no_lyrics, b).0,
+                        default_span(no_lyrics, b).1,
+                    );
+                    assert!(!overlaps(ca, cb), "{a} overlaps {b}");
+                }
+            }
+        }
     }
 
     #[test]

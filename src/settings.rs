@@ -22,6 +22,7 @@ pub struct Settings {
     pub song_window: bool,
     pub queue_window: bool,
     pub volume_window: bool,
+    pub lyrics_window: bool,
     /// The grid cell (column, row) of each window's top-left, set in edit mode.
     /// None: the default tiled layout, centred.
     pub cells: Option<BTreeMap<String, [i32; 2]>>,
@@ -40,6 +41,7 @@ impl Default for Settings {
             song_window: true,
             queue_window: true,
             volume_window: true,
+            lyrics_window: true,
             cells: None,
             spans: None,
         }
@@ -99,6 +101,7 @@ impl Settings {
             "song_window" => self.song_window = !self.song_window,
             "queue_window" => self.queue_window = !self.queue_window,
             "volume_window" => self.volume_window = !self.volume_window,
+            "lyrics_window" => self.lyrics_window = !self.lyrics_window,
             _ => {}
         }
     }

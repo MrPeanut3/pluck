@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod lyrics;
 mod settings;
 mod spotify;
 mod ui;

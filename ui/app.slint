@@ -18,6 +18,12 @@ export struct Pos {
     y: length,
 }
 
+// A line in the Lyrics window. state: 0 sung, 1 being sung, 2 to come.
+export struct LyricLine {
+    text: string,
+    state: int,
+}
+
 // A row in the Song, Queue or Settings window.
 export struct MenuRow {
     // 0 action (icon + label), 1 song or playlist (cover + two lines), 2 setting (label + value)
@@ -704,6 +710,15 @@ export component Popup inherits Window {
     in property <length> song-h: 540px;
     in property <length> queue-w: 293px;
     in property <length> queue-h: 540px;
+    in property <bool> show-lyrics: true;
+    in-out property <length> lyrics-x;
+    in-out property <length> lyrics-y;
+    in property <length> lyrics-w: 293px;
+    in property <length> lyrics-h: 540px;
+    in property <bool> lyrics-blocked;
+    in property <[LyricLine]> lyrics-lines;
+    in property <string> lyrics-status;
+    in property <string> lyrics-meta;
     in property <length> settings-w: 293px;
     in property <length> settings-h: 540px;
     in property <length> volume-w: 83px;
@@ -776,6 +791,8 @@ export component Popup inherits Window {
     callback back();
     callback visible-range(int, int);
     callback toggle-play();
+    // Lyrics without times: scroll them (Up / Down while the Lyrics window has the keyboard).
+    callback lyrics-scroll(int);
     callback toggle-shuffle();
     callback cycle-repeat();
     callback skip(bool);
@@ -897,6 +914,10 @@ export component Popup inherits Window {
             let p = root.snap(name, root.volume-x + dx, root.volume-y + dy);
             root.volume-x = p.x;
             root.volume-y = p.y;
+        } else if (name == "lyrics") {
+            let p = root.snap(name, root.lyrics-x + dx, root.lyrics-y + dy);
+            root.lyrics-x = p.x;
+            root.lyrics-y = p.y;
         } else if (name == "main") {
             let p = root.snap(name, root.main-x + dx, root.main-y + dy);
             root.main-x = p.x;
@@ -1006,6 +1027,8 @@ export component Popup inherits Window {
                         song-list.move(n);
                     } else if (root.active-window == "queue") {
                         queue-list.move(n);
+                    } else if (root.active-window == "lyrics") {
+                        root.lyrics-scroll(n);
                     } else {
                         settings-list.move(n);
                     }
@@ -1378,6 +1401,70 @@ export component Popup inherits Window {
                 drop => {
                     root.dragging = "";
                     root.drag-drop("volume");
+                }
+            }
+        }
+
+        // ---- Lyrics window ----
+        Win {
+            x: root.lyrics-x;
+            y: root.lyrics-y + (root.windows-shown ? 0px : 10px);
+            width: root.lyrics-w;
+            height: root.lyrics-h;
+            opacity: root.windows-shown && root.show-lyrics ? 1 : 0;
+            visible: self.opacity > 0.01;
+            animate opacity { duration: 200ms; delay: 130ms; easing: ease-out; }
+            animate y { duration: root.dragging == "lyrics" ? 0ms : root.editing ? 160ms : 200ms; delay: root.editing ? 0ms : 130ms; easing: ease-out; }
+            animate x { duration: root.dragging == "lyrics" ? 0ms : 160ms; easing: ease-out; }
+            focused: root.active-window == "lyrics";
+            focus-me => { root.active-window = "lyrics"; }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                WinHeader {
+                    title: "Lyrics";
+                    meta: root.lyrics-meta;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 10px;
+                        for line in root.lyrics-lines: Text {
+                            text: line.text == "" ? "· · ·" : line.text;
+                            wrap: word-wrap;
+                            font-size: line.state == 1 ? 19px : 16px;
+                            font-weight: line.state == 1 ? 600 : 500;
+                            color: line.state == 1 ? Theme.text : line.state == 0 ? Theme.faint : Theme.dim;
+                        }
+                    }
+                    if root.lyrics-lines.length == 0 && root.lyrics-status != "": Empty {
+                        width: parent.width;
+                        height: parent.height;
+                        icon: Icons.music;
+                        text: root.lyrics-status;
+                    }
+                    Rectangle {
+                        y: parent.height - self.height;
+                        height: 32px;
+                        background: @linear-gradient(180deg, Theme.bg.with-alpha(0) 0%, Theme.bg 100%);
+                    }
+                }
+            }
+            if root.editing: EditCover {
+                label: "Lyrics";
+                accent: root.accent;
+                blocked: root.lyrics-blocked;
+                grab => {
+                    root.dragging = "lyrics";
+                    root.drag-grab("lyrics");
+                }
+                drag-by(dx, dy) => { root.drag("lyrics", dx, dy); }
+                resize-by(dx, dy) => { root.resize-by("lyrics", dx, dy); }
+                drop => {
+                    root.dragging = "";
+                    root.drag-drop("lyrics");
                 }
             }
         }
