@@ -348,6 +348,37 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
     {
+        let weak = ui.as_weak();
+        ui.on_focus_direction(move |dir| {
+            let Some(ui) = weak.upgrade() else {
+                return "".into();
+            };
+            let from = match ui.get_active_window().as_str() {
+                "" => "main".to_string(),
+                n => n.to_string(),
+            };
+            let sides = sides(&ui);
+            let all: Vec<(&'static str, Cells)> = CELLS.with(|c| {
+                let c = c.borrow();
+                shown_windows(&ui)
+                    .into_iter()
+                    .filter(|n| *n != "bar")
+                    .filter_map(|n| {
+                        let (col, row) = *c.get(n)?;
+                        let (w, h) = span(sides, n);
+                        Some((n, (col, row, w, h)))
+                    })
+                    .collect()
+            });
+            let to = all
+                .iter()
+                .find(|(n, _)| *n == from)
+                .and_then(|(_, me)| neighbour(*me, &dir, &all))
+                .unwrap_or(from.as_str());
+            if to == "main" { "".into() } else { to.into() }
+        });
+    }
+    {
         ui.on_drag_grab(move |_name| {
             GRAB_SNAPSHOT.with(|g| *g.borrow_mut() = CELLS.with(|c| c.borrow().clone()));
         });
@@ -1945,6 +1976,28 @@ fn drag_to(ui: &Popup, name: &str, x: f32, y: f32) -> (f32, f32) {
     )
 }
 
+/// The window nearest to `from` on its `dir` side ("left", "right", "up", "down"): the one
+/// whose centre is that way, closest along that axis and then across it.
+fn neighbour<'a>(from: Cells, dir: &str, all: &[(&'a str, Cells)]) -> Option<&'a str> {
+    // Centres in half cells, to stay in whole numbers.
+    let centre = |c: Cells| (2 * c.0 + c.2, 2 * c.1 + c.3);
+    let (fx, fy) = centre(from);
+    all.iter()
+        .filter(|(_, c)| *c != from)
+        .filter_map(|(n, c)| {
+            let (x, y) = centre(*c);
+            let (along, across) = match dir {
+                "left" => (fx - x, y - fy),
+                "right" => (x - fx, y - fy),
+                "up" => (fy - y, x - fx),
+                _ => (y - fy, x - fx),
+            };
+            (along > 0).then_some((along + 2 * across.abs(), *n))
+        })
+        .min_by_key(|(score, _)| *score)
+        .map(|(_, n)| n)
+}
+
 /// Edit mode: outline the windows that still overlap another one.
 fn mark_blocked(ui: &Popup) {
     let sides = sides(ui);
@@ -2030,6 +2083,21 @@ mod tests {
         settle(&mut places, &names, ALL, Some("song"), dims);
         assert_eq!(places["song"], (6, 1), "the dropped window stays");
         no_overlaps(&places, &names);
+    }
+
+    #[test]
+    fn alt_arrows_find_the_window_on_that_side() {
+        let all = [
+            ("song", (1, 1, 2, 4)),
+            ("queue", (3, 1, 2, 4)),
+            ("main", (6, 1, 4, 4)),
+            ("settings", (6, 5, 2, 3)),
+        ];
+        let main = all[2].1;
+        assert_eq!(neighbour(main, "left", &all), Some("queue"));
+        assert_eq!(neighbour(all[1].1, "left", &all), Some("song"));
+        assert_eq!(neighbour(main, "down", &all), Some("settings"));
+        assert_eq!(neighbour(main, "right", &all), None);
     }
 
     #[test]

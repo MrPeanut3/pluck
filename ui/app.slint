@@ -751,6 +751,9 @@ export component Popup inherits Window {
     // Edit mode: where a window dragged to (x, y) lands after snapping to edges and the grid.
     callback snap(string, length, length) -> Pos;
     callback drag-grab(string);
+    // Alt+arrow: the window on that side ("left", "right", "up", "down") of the one with the
+    // keyboard; returns its name ("" for the main window).
+    callback focus-direction(string) -> string;
     callback drag-drop(string);
     callback layout-done();
     callback layout-cancel();
@@ -924,6 +927,16 @@ export component Popup inherits Window {
                 } else if (event.text == " ") {
                     root.toggle-play();
                 }
+                return accept;
+            }
+
+            // Alt+arrow: the keyboard moves to the window on that side.
+            if (event.modifiers.alt && (event.text == Key.LeftArrow || event.text == Key.RightArrow
+                || event.text == Key.UpArrow || event.text == Key.DownArrow)) {
+                root.active-window = root.focus-direction(
+                    event.text == Key.LeftArrow ? "left"
+                    : event.text == Key.RightArrow ? "right"
+                    : event.text == Key.UpArrow ? "up" : "down");
                 return accept;
             }
 
