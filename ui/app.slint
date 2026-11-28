@@ -662,6 +662,10 @@ export component Popup inherits Window {
     // The grid windows snap to (edit mode draws it).
     in property <int> grid-cols: 12;
     in property <int> grid-rows: 8;
+    in property <length> grid-x;
+    in property <length> grid-y;
+    in property <length> cell-w: 160px;
+    in property <length> cell-h: 130px;
     in-out property <length> song-x;
     in-out property <length> song-y;
     in-out property <length> queue-x;
@@ -1021,16 +1025,18 @@ export component Popup inherits Window {
 
         // ---- Edit mode: the grid the windows snap to ----
         if root.editing: Rectangle {
-            for i in root.grid-cols - 1: Rectangle {
-                x: (i + 1) * root.width / root.grid-cols;
+            for i in root.grid-cols + 1: Rectangle {
+                x: root.grid-x + i * root.cell-w;
+                y: root.grid-y;
                 width: 1px;
-                height: root.height;
+                height: root.grid-rows * root.cell-h;
                 background: #ffffff1a;
             }
-            for j in root.grid-rows - 1: Rectangle {
-                y: (j + 1) * root.height / root.grid-rows;
+            for j in root.grid-rows + 1: Rectangle {
+                x: root.grid-x;
+                y: root.grid-y + j * root.cell-h;
                 height: 1px;
-                width: root.width;
+                width: root.grid-cols * root.cell-w;
                 background: #ffffff1a;
             }
         }
