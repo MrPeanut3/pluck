@@ -664,6 +664,8 @@ export component Popup inherits Window {
     in-out property <length> settings-y;
     // Edit mode (Settings > Window positions): every window can be dragged.
     in-out property <bool> editing;
+    // Edit mode: the window being dragged (it follows the pointer; pushed ones slide).
+    in-out property <string> dragging;
     // Edit mode: windows too close to another one (set by Pluck while dragging).
     in property <bool> bar-blocked;
     in property <bool> song-blocked;
@@ -806,8 +808,6 @@ export component Popup inherits Window {
     }
 
     property <bool> windows-shown: (root.appeared && root.expanded) || root.editing;
-    // No easing while dragging, or the window would lag behind the pointer.
-    property <duration> move-time: root.editing ? 0ms : 200ms;
 
     // Edit mode: move a window by the pointer's offset, then snap.
     function drag(name: string, dx: length, dy: length) {
@@ -1018,8 +1018,8 @@ export component Popup inherits Window {
             opacity: root.windows-shown && root.show-song ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 40ms; easing: ease-out; }
-            animate y { duration: root.move-time; delay: root.editing ? 0ms : 40ms; easing: ease-out; }
-            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
+            animate y { duration: root.dragging == "song" ? 0ms : root.editing ? 160ms : 200ms; delay: root.editing ? 0ms : 40ms; easing: ease-out; }
+            animate x { duration: root.dragging == "song" ? 0ms : 160ms; easing: ease-out; }
             focused: root.active-window == "song";
             focus-me => { root.active-window = "song"; }
 
@@ -1113,9 +1113,15 @@ export component Popup inherits Window {
                 label: "Song";
                 accent: root.accent;
                 blocked: root.song-blocked;
-                grab => { root.drag-grab("song"); }
+                grab => {
+                    root.dragging = "song";
+                    root.drag-grab("song");
+                }
                 drag-by(dx, dy) => { root.drag("song", dx, dy); }
-                drop => { root.drag-drop("song"); }
+                drop => {
+                    root.dragging = "";
+                    root.drag-drop("song");
+                }
             }
         }
 
@@ -1128,8 +1134,8 @@ export component Popup inherits Window {
             opacity: root.windows-shown && root.show-queue ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 70ms; easing: ease-out; }
-            animate y { duration: root.move-time; delay: root.editing ? 0ms : 70ms; easing: ease-out; }
-            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
+            animate y { duration: root.dragging == "queue" ? 0ms : root.editing ? 160ms : 200ms; delay: root.editing ? 0ms : 70ms; easing: ease-out; }
+            animate x { duration: root.dragging == "queue" ? 0ms : 160ms; easing: ease-out; }
             focused: root.active-window == "queue";
             focus-me => { root.active-window = "queue"; }
 
@@ -1173,9 +1179,15 @@ export component Popup inherits Window {
                 label: "Queue";
                 accent: root.accent;
                 blocked: root.queue-blocked;
-                grab => { root.drag-grab("queue"); }
+                grab => {
+                    root.dragging = "queue";
+                    root.drag-grab("queue");
+                }
                 drag-by(dx, dy) => { root.drag("queue", dx, dy); }
-                drop => { root.drag-drop("queue"); }
+                drop => {
+                    root.dragging = "";
+                    root.drag-drop("queue");
+                }
             }
         }
 
@@ -1188,8 +1200,8 @@ export component Popup inherits Window {
             opacity: root.windows-shown && root.show-volume ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 100ms; easing: ease-out; }
-            animate y { duration: root.move-time; delay: root.editing ? 0ms : 100ms; easing: ease-out; }
-            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
+            animate y { duration: root.dragging == "volume" ? 0ms : root.editing ? 160ms : 200ms; delay: root.editing ? 0ms : 100ms; easing: ease-out; }
+            animate x { duration: root.dragging == "volume" ? 0ms : 160ms; easing: ease-out; }
             focused: root.active-window == "volume";
             focus-me => { root.active-window = "volume"; }
 
@@ -1257,9 +1269,15 @@ export component Popup inherits Window {
                 label: "Volume";
                 accent: root.accent;
                 blocked: root.volume-blocked;
-                grab => { root.drag-grab("volume"); }
+                grab => {
+                    root.dragging = "volume";
+                    root.drag-grab("volume");
+                }
                 drag-by(dx, dy) => { root.drag("volume", dx, dy); }
-                drop => { root.drag-drop("volume"); }
+                drop => {
+                    root.dragging = "";
+                    root.drag-drop("volume");
+                }
             }
         }
 
@@ -1272,8 +1290,8 @@ export component Popup inherits Window {
             opacity: root.windows-shown ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 0ms; easing: ease-out; }
-            animate y { duration: root.move-time; delay: root.editing ? 0ms : 0ms; easing: ease-out; }
-            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
+            animate y { duration: root.dragging == "main" ? 0ms : root.editing ? 160ms : 200ms; delay: root.editing ? 0ms : 0ms; easing: ease-out; }
+            animate x { duration: root.dragging == "main" ? 0ms : 160ms; easing: ease-out; }
             focused: root.active-window == "" && (root.show-song || root.show-queue || root.show-volume || root.settings-open);
             focus-me => { root.active-window = ""; }
 
@@ -1487,9 +1505,15 @@ export component Popup inherits Window {
                 label: "Search and list";
                 accent: root.accent;
                 blocked: root.main-blocked;
-                grab => { root.drag-grab("main"); }
+                grab => {
+                    root.dragging = "main";
+                    root.drag-grab("main");
+                }
                 drag-by(dx, dy) => { root.drag("main", dx, dy); }
-                drop => { root.drag-drop("main"); }
+                drop => {
+                    root.dragging = "";
+                    root.drag-drop("main");
+                }
             }
         }
 
@@ -1500,8 +1524,8 @@ export component Popup inherits Window {
             opacity: (root.windows-shown && root.settings-open) || root.editing ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; easing: ease-out; }
-            animate y { duration: root.move-time; easing: ease-out; }
-            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
+            animate y { duration: root.dragging == "settings" ? 0ms : root.editing ? 160ms : 200ms; easing: ease-out; }
+            animate x { duration: root.dragging == "settings" ? 0ms : 160ms; easing: ease-out; }
             width: Theme.menu-w;
             height: Theme.main-h;
             focused: root.active-window == "settings";
@@ -1535,9 +1559,15 @@ export component Popup inherits Window {
                 label: "Settings";
                 accent: root.accent;
                 blocked: root.settings-blocked;
-                grab => { root.drag-grab("settings"); }
+                grab => {
+                    root.dragging = "settings";
+                    root.drag-grab("settings");
+                }
                 drag-by(dx, dy) => { root.drag("settings", dx, dy); }
-                drop => { root.drag-drop("settings"); }
+                drop => {
+                    root.dragging = "";
+                    root.drag-drop("settings");
+                }
             }
         }
 
@@ -1549,8 +1579,8 @@ export component Popup inherits Window {
             height: Theme.bar-h;
             opacity: root.appeared ? 1 : 0;
             animate opacity { duration: 180ms; easing: ease-out; }
-            animate y { duration: root.editing ? 0ms : 180ms; easing: ease-out; }
-            animate x, width { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
+            animate y { duration: root.dragging == "bar" ? 0ms : root.editing ? 160ms : 200ms; easing: ease-out; }
+            animate x, width { duration: root.dragging == "bar" ? 0ms : 160ms; easing: ease-out; }
             focused: false;
             // A hint of the cover's colour from the left.
             Rectangle {
@@ -1648,9 +1678,15 @@ export component Popup inherits Window {
                 label: "Bar";
                 accent: root.accent;
                 blocked: root.bar-blocked;
-                grab => { root.drag-grab("bar"); }
+                grab => {
+                    root.dragging = "bar";
+                    root.drag-grab("bar");
+                }
                 drag-by(dx, dy) => { root.drag("bar", dx, dy); }
-                drop => { root.drag-drop("bar"); }
+                drop => {
+                    root.dragging = "";
+                    root.drag-drop("bar");
+                }
             }
         }
 
@@ -1665,8 +1701,8 @@ export component Popup inherits Window {
             y: root.bar-y + Theme.bar-h - 2px + (root.appeared ? 0px : 8px);
             opacity: root.appeared ? 1 : 0;
             animate opacity { duration: 180ms; easing: ease-out; }
-            animate y { duration: root.editing ? 0ms : 180ms; easing: ease-out; }
-            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
+            animate y { duration: root.dragging == "bar" ? 0ms : root.editing ? 160ms : 200ms; easing: ease-out; }
+            animate x { duration: root.dragging == "bar" ? 0ms : 160ms; easing: ease-out; }
             Path {
                 width: parent.width;
                 height: parent.height;
@@ -1743,7 +1779,7 @@ export component Popup inherits Window {
                         color: Theme.text;
                     }
                     Text {
-                        text: "Drag windows anywhere. They snap to edges and can't overlap.";
+                        text: "Drag windows anywhere. They snap to edges and push others out of the way.";
                         font-size: 12px;
                         color: Theme.dim;
                     }

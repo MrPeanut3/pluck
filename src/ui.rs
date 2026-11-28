@@ -81,8 +81,9 @@ thread_local! {
     /// Edit mode: a window was dragged / Reset was pressed since edit mode began.
     static LAYOUT_MOVED: Cell<bool> = const { Cell::new(false) };
     static LAYOUT_RESET: Cell<bool> = const { Cell::new(false) };
-    /// Edit mode: where the window being dragged was when it was grabbed.
-    static GRAB_START: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+    /// Edit mode: where every window was when the one being dragged was grabbed. Pushes are
+    /// worked out from these each time, so pushed windows go back when the pointer moves off.
+    static GRAB_SNAPSHOT: RefCell<Vec<(&'static str, (f32, f32))>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
@@ -337,30 +338,47 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
                 return Pos { x, y };
             };
             LAYOUT_MOVED.set(true);
+            // The others start from where they were at the grab, then get pushed again.
+            GRAB_SNAPSHOT.with(|g| {
+                for (n, p) in g.borrow().iter() {
+                    if *n != name.as_str() {
+                        set_pos(&ui, n, *p);
+                    }
+                }
+            });
             let (x, y) = snap(&ui, &name, x, y);
             set_pos(&ui, &name, (x, y));
+            let names = shown_windows(&ui);
+            let mut rects: Vec<Rect> = names.iter().map(|n| rect(&ui, n)).collect();
+            if let Some(i) = names.iter().position(|n| *n == name.as_str()) {
+                push_apart(&mut rects, i, (ui.get_screen_w(), ui.get_screen_h()));
+                for (n, r) in names.iter().zip(&rects) {
+                    if *n != name.as_str() {
+                        set_pos(&ui, n, (r.0, r.1));
+                    }
+                }
+            }
             mark_blocked(&ui);
             Pos { x, y }
         });
     }
     {
         let weak = ui.as_weak();
-        ui.on_drag_grab(move |name| {
+        ui.on_drag_grab(move |_name| {
             let Some(ui) = weak.upgrade() else { return };
-            GRAB_START.set(get_pos(&ui, &name));
+            GRAB_SNAPSHOT.with(|g| {
+                *g.borrow_mut() = WINDOWS.iter().map(|n| (*n, get_pos(&ui, n))).collect()
+            });
         });
     }
     {
         let weak = ui.as_weak();
         ui.on_drag_drop(move |name| {
             let Some(ui) = weak.upgrade() else { return };
-            // Dropped too close to another window: the nearest free spot, else back.
-            let others = other_rects(&ui, &name);
-            let here = get_pos(&ui, &name);
-            let size = window_size(&ui, &name);
-            let screen = (ui.get_screen_w(), ui.get_screen_h());
-            let spot = free_spot(here, size, &others, screen).unwrap_or(GRAB_START.get());
-            set_pos(&ui, &name, spot);
+            // Pushes that ran out of room (a screen edge) can leave windows crowded: the
+            // dropped window keeps its place and the rest find free spots.
+            GRAB_SNAPSHOT.with(|g| g.borrow_mut().clear());
+            untangle(&ui, Some(&name));
             mark_blocked(&ui);
         });
     }
@@ -369,7 +387,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         ui.on_layout_done(move || {
             let Some(ui) = weak.upgrade() else { return };
             if LAYOUT_MOVED.get() {
-                untangle(&ui);
+                untangle(&ui, None);
                 let layout = WINDOWS
                     .iter()
                     .map(|n| {
@@ -1645,7 +1663,9 @@ fn default_layout(
     let row_w = span(song, MENU_W) + span(queue, MENU_W) + span(volume, VOLUME_W) + MAIN_W;
     let group_w = row_w + if settings { GAP + MENU_W } else { 0.0 };
     let gx = ((sw - group_w) / 2.0).max(0.0).round();
-    let gy = ((sh - (MAIN_H + GAP + BAR_H + TAB_H)) / 2.0).max(0.0).round();
+    let gy = ((sh - (MAIN_H + GAP + BAR_H + TAB_H)) / 2.0)
+        .max(0.0)
+        .round();
     let song_x = gx;
     let queue_x = song_x + span(song, MENU_W);
     let volume_x = queue_x + span(queue, MENU_W);
@@ -1687,7 +1707,7 @@ fn place_windows(ui: &Popup, saved: Option<&BTreeMap<String, [f32; 2]>>) {
             ),
         );
     }
-    untangle(ui);
+    untangle(ui, None);
     mark_blocked(ui);
 }
 
@@ -1759,10 +1779,15 @@ fn free_spot(
         })
 }
 
-/// Moves crowded windows to free spots: the main window and the bar stay, the others move.
-fn untangle(ui: &Popup) {
+/// Moves crowded windows to free spots: `first` (else the main window), then the bar, stay;
+/// the others move.
+fn untangle(ui: &Popup, first: Option<&str>) {
     let shown = shown_windows(ui);
-    let order = ["main", "bar", "song", "queue", "volume", "settings"];
+    let mut order = vec!["main", "bar", "song", "queue", "volume", "settings"];
+    if let Some(i) = first.and_then(|f| order.iter().position(|n| *n == f)) {
+        let f = order.remove(i);
+        order.insert(0, f);
+    }
     let screen = (ui.get_screen_w(), ui.get_screen_h());
     let mut placed: Vec<Rect> = Vec::new();
     for name in order.into_iter().filter(|n| shown.contains(n)) {
@@ -1771,6 +1796,49 @@ fn untangle(ui: &Popup) {
             set_pos(ui, name, spot);
         }
         placed.push(rect(ui, name));
+    }
+}
+
+/// Pushes windows out of the way of `rects[first]` (which stays put), and the ones those hit
+/// in turn: each moves the shortest way (right, left, down or up) to one gap from the window
+/// that hit it, staying on screen when it can.
+fn push_apart(rects: &mut [Rect], first: usize, screen: (f32, f32)) {
+    let mut settled = vec![false; rects.len()];
+    settled[first] = true;
+    let mut queue = std::collections::VecDeque::from([first]);
+    while let Some(a) = queue.pop_front() {
+        let ra = rects[a];
+        for b in 0..rects.len() {
+            if settled[b] || !too_close(ra, rects[b]) {
+                continue;
+            }
+            let rb = rects[b];
+            let options = [
+                (ra.0 + ra.2 + GAP, rb.1),
+                (ra.0 - GAP - rb.2, rb.1),
+                (rb.0, ra.1 + ra.3 + GAP),
+                (rb.0, ra.1 - GAP - rb.3),
+            ];
+            let on_screen = |p: &&(f32, f32)| {
+                p.0 >= 0.0 && p.1 >= 0.0 && p.0 + rb.2 <= screen.0 && p.1 + rb.3 <= screen.1
+            };
+            let dist = |p: &&(f32, f32)| (p.0 - rb.0).abs() + (p.1 - rb.1).abs();
+            let best = options
+                .iter()
+                .filter(on_screen)
+                .min_by(|x, y| dist(x).total_cmp(&dist(y)))
+                .or_else(|| options.iter().min_by(|x, y| dist(x).total_cmp(&dist(y))))
+                .copied()
+                .unwrap_or((rb.0, rb.1));
+            rects[b] = (
+                best.0.clamp(0.0, (screen.0 - rb.2).max(0.0)),
+                best.1.clamp(0.0, (screen.1 - rb.3).max(0.0)),
+                rb.2,
+                rb.3,
+            );
+            settled[b] = true;
+            queue.push_back(b);
+        }
     }
 }
 
@@ -1877,6 +1945,35 @@ mod tests {
             (0.0, 0.0, 10.0, 10.0),
             (10.0 + GAP - 2.0, 0.0, 10.0, 10.0)
         ));
+    }
+
+    #[test]
+    fn dragging_into_a_window_pushes_it_and_the_next_one() {
+        let screen = (1920.0, 1080.0);
+        // Dragged window (0) moved onto A (1); A sits left of B (2).
+        let mut r = vec![
+            (300.0, 100.0, 100.0, 100.0),
+            (350.0, 100.0, 100.0, 100.0),
+            (462.0, 100.0, 100.0, 100.0),
+        ];
+        push_apart(&mut r, 0, screen);
+        assert_eq!(r[0], (300.0, 100.0, 100.0, 100.0), "the dragged one stays");
+        assert_eq!(
+            r[1].0,
+            300.0 + 100.0 + GAP,
+            "A is pushed right, one gap away"
+        );
+        assert_eq!(r[2].0, r[1].0 + 100.0 + GAP, "B is pushed on by A");
+        assert!(!too_close(r[1], r[2]));
+    }
+
+    #[test]
+    fn a_push_stays_on_screen() {
+        // A sits at the right edge; pushing it right would leave the screen, so it goes another way.
+        let mut r = vec![(1700.0, 100.0, 100.0, 100.0), (1800.0, 100.0, 100.0, 100.0)];
+        push_apart(&mut r, 0, (1920.0, 1080.0));
+        assert!(r[1].0 + r[1].2 <= 1920.0);
+        assert!(!too_close(r[0], r[1]));
     }
 
     #[test]
