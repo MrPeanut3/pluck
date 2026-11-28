@@ -25,6 +25,8 @@ pub struct Settings {
     /// The grid cell (column, row) of each window's top-left, set in edit mode.
     /// None: the default tiled layout, centred.
     pub cells: Option<BTreeMap<String, [i32; 2]>>,
+    /// Window sizes in cells (columns, rows) changed in edit mode; others use the default.
+    pub spans: Option<BTreeMap<String, [i32; 2]>>,
 }
 
 impl Default for Settings {
@@ -39,6 +41,7 @@ impl Default for Settings {
             queue_window: true,
             volume_window: true,
             cells: None,
+            spans: None,
         }
     }
 }

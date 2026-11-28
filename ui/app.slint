@@ -564,6 +564,8 @@ component EditCover inherits Rectangle {
     // The pointer moved this far since the window was grabbed (the window follows).
     callback drag-by(length, length);
     callback drop();
+    // The corner handle moved this far since it was grabbed (the window grows with it).
+    callback resize-by(length, length);
     background: Theme.bg.with-alpha(0.88);
     border-radius: Theme.radius;
     border-width: 2px;
@@ -591,6 +593,7 @@ component EditCover inherits Rectangle {
     }
     ta := TouchArea {
         mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        // Under the resize handle (declared after, so on top).
         pointer-event(e) => {
             if (e.button == PointerEventButton.left) {
                 if (e.kind == PointerEventKind.down) {
@@ -603,6 +606,42 @@ component EditCover inherits Rectangle {
         moved => {
             if (self.pressed) {
                 root.drag-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+            }
+        }
+    }
+    // Resize: drag the corner. The window grows or shrinks by whole cells.
+    Rectangle {
+        x: parent.width - self.width - 6px;
+        y: parent.height - self.height - 6px;
+        width: 26px;
+        height: 26px;
+        border-radius: 8px;
+        background: rs.pressed ? root.accent : rs.has-hover ? Theme.accent : Theme.muted;
+        animate background { duration: 120ms; }
+        Path {
+            width: 12px;
+            height: 12px;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            commands: "M 11 4 L 4 11 M 11 8 L 8 11";
+            stroke: Theme.text;
+            stroke-width: 1.5px;
+        }
+        rs := TouchArea {
+            mouse-cursor: MouseCursor.nwse-resize;
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left) {
+                    if (e.kind == PointerEventKind.down) {
+                        root.grab();
+                    } else if (e.kind == PointerEventKind.up) {
+                        root.drop();
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    root.resize-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                }
             }
         }
     }
@@ -661,8 +700,12 @@ export component Popup inherits Window {
     // Window sizes: whole grid cells (set by Pluck from the screen size).
     in property <length> main-w: 680px;
     in property <length> main-h: 540px;
-    in property <length> menu-w: 293px;
-    in property <length> menu-h: 540px;
+    in property <length> song-w: 293px;
+    in property <length> song-h: 540px;
+    in property <length> queue-w: 293px;
+    in property <length> queue-h: 540px;
+    in property <length> settings-w: 293px;
+    in property <length> settings-h: 540px;
     in property <length> volume-w: 83px;
     in property <length> volume-h: 540px;
     // The grid windows snap to (edit mode draws it).
@@ -751,6 +794,8 @@ export component Popup inherits Window {
     // Edit mode: where a window dragged to (x, y) lands after snapping to edges and the grid.
     callback snap(string, length, length) -> Pos;
     callback drag-grab(string);
+    // Edit mode: a window's corner handle moved (dx, dy) since grabbed.
+    callback resize-by(string, length, length);
     // Alt+arrow: the window on that side ("left", "right", "up", "down") of the one with the
     // keyboard; returns its name ("" for the main window).
     callback focus-direction(string) -> string;
@@ -1066,8 +1111,8 @@ export component Popup inherits Window {
         Win {
             x: root.song-x;
             y: root.song-y + (root.windows-shown ? 0px : 10px);
-            width: root.menu-w;
-            height: root.menu-h;
+            width: root.song-w;
+            height: root.song-h;
             opacity: root.windows-shown && root.show-song ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 40ms; easing: ease-out; }
@@ -1093,7 +1138,7 @@ export component Popup inherits Window {
                     HorizontalLayout {
                         alignment: center;
                         Cover {
-                            width: Math.min(210px, root.menu-h - 312px, root.menu-w - 32px);
+                            width: Math.max(48px, Math.min(260px, root.song-h - 312px, root.song-w - 32px));
                             height: self.width;
                             border-radius: Theme.radius-sm;
                             art: root.np-art;
@@ -1171,6 +1216,7 @@ export component Popup inherits Window {
                     root.drag-grab("song");
                 }
                 drag-by(dx, dy) => { root.drag("song", dx, dy); }
+                resize-by(dx, dy) => { root.resize-by("song", dx, dy); }
                 drop => {
                     root.dragging = "";
                     root.drag-drop("song");
@@ -1182,8 +1228,8 @@ export component Popup inherits Window {
         Win {
             x: root.queue-x;
             y: root.queue-y + (root.windows-shown ? 0px : 10px);
-            width: root.menu-w;
-            height: root.menu-h;
+            width: root.queue-w;
+            height: root.queue-h;
             opacity: root.windows-shown && root.show-queue ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 70ms; easing: ease-out; }
@@ -1237,6 +1283,7 @@ export component Popup inherits Window {
                     root.drag-grab("queue");
                 }
                 drag-by(dx, dy) => { root.drag("queue", dx, dy); }
+                resize-by(dx, dy) => { root.resize-by("queue", dx, dy); }
                 drop => {
                     root.dragging = "";
                     root.drag-drop("queue");
@@ -1327,6 +1374,7 @@ export component Popup inherits Window {
                     root.drag-grab("volume");
                 }
                 drag-by(dx, dy) => { root.drag("volume", dx, dy); }
+                resize-by(dx, dy) => { root.resize-by("volume", dx, dy); }
                 drop => {
                     root.dragging = "";
                     root.drag-drop("volume");
@@ -1563,6 +1611,7 @@ export component Popup inherits Window {
                     root.drag-grab("main");
                 }
                 drag-by(dx, dy) => { root.drag("main", dx, dy); }
+                resize-by(dx, dy) => { root.resize-by("main", dx, dy); }
                 drop => {
                     root.dragging = "";
                     root.drag-drop("main");
@@ -1579,8 +1628,8 @@ export component Popup inherits Window {
             animate opacity { duration: 200ms; easing: ease-out; }
             animate y { duration: root.dragging == "settings" ? 0ms : root.editing ? 160ms : 200ms; easing: ease-out; }
             animate x { duration: root.dragging == "settings" ? 0ms : 160ms; easing: ease-out; }
-            width: root.menu-w;
-            height: root.menu-h;
+            width: root.settings-w;
+            height: root.settings-h;
             focused: root.active-window == "settings";
             focus-me => { root.active-window = "settings"; }
             VerticalLayout {
@@ -1617,6 +1666,7 @@ export component Popup inherits Window {
                     root.drag-grab("settings");
                 }
                 drag-by(dx, dy) => { root.drag("settings", dx, dy); }
+                resize-by(dx, dy) => { root.resize-by("settings", dx, dy); }
                 drop => {
                     root.dragging = "";
                     root.drag-drop("settings");
@@ -1736,6 +1786,7 @@ export component Popup inherits Window {
                     root.drag-grab("bar");
                 }
                 drag-by(dx, dy) => { root.drag("bar", dx, dy); }
+                resize-by(dx, dy) => { root.resize-by("bar", dx, dy); }
                 drop => {
                     root.dragging = "";
                     root.drag-drop("bar");

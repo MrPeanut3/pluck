@@ -83,6 +83,8 @@ thread_local! {
     static LAYOUT_RESET: Cell<bool> = const { Cell::new(false) };
     /// The cells each window sits in (column, row of its top-left).
     static CELLS: RefCell<HashMap<&'static str, (i32, i32)>> = RefCell::new(HashMap::new());
+    /// Window sizes in cells changed in edit mode (the rest use `default_span`).
+    static SPANS: RefCell<HashMap<&'static str, (i32, i32)>> = RefCell::new(HashMap::new());
     /// Where the grid starts on screen (px): set so the windows sit in the middle, and kept
     /// still while windows are dragged in edit mode.
     static OFFSET: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
@@ -379,6 +381,13 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
     {
+        let weak = ui.as_weak();
+        ui.on_resize_by(move |name, dx, dy| {
+            let Some(ui) = weak.upgrade() else { return };
+            resize_by(&ui, &name, dx, dy);
+        });
+    }
+    {
         ui.on_drag_grab(move |_name| {
             GRAB_SNAPSHOT.with(|g| *g.borrow_mut() = CELLS.with(|c| c.borrow().clone()));
         });
@@ -435,6 +444,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             LAYOUT_MOVED.set(false);
             LAYOUT_RESET.set(true);
+            SPANS.with(|s| s.borrow_mut().clear());
             place_windows(&ui, None);
         });
     }
@@ -1668,11 +1678,28 @@ fn own_offset() -> Option<(f32, f32)> {
 
 /// How many cells a window covers. The bar is as wide as the default row above it.
 fn span(sides: (bool, bool, bool), name: &str) -> (i32, i32) {
+    SPANS
+        .with(|s| s.borrow().get(name).copied())
+        .unwrap_or_else(|| default_span(sides, name))
+}
+
+fn default_span(sides: (bool, bool, bool), name: &str) -> (i32, i32) {
     match name {
         "main" => (4, 4),
         "volume" => (1, 4),
         "bar" => (bar_cols(sides), 1),
         _ => (2, 4),
+    }
+}
+
+/// The smallest and biggest a window can be resized to, in cells.
+fn span_limits(name: &str) -> ((i32, i32), (i32, i32)) {
+    match name {
+        "main" => ((3, 3), (8, 6)),
+        "volume" => ((1, 2), (2, 6)),
+        "bar" => ((4, 1), (COLS, 1)),
+        "queue" => ((2, 2), (4, 6)),
+        _ => ((2, 3), (4, 6)),
     }
 }
 
@@ -1855,8 +1882,14 @@ fn apply_cells(ui: &Popup) {
     ui.set_main_w(w);
     ui.set_main_h(h);
     let (w, h) = size("song");
-    ui.set_menu_w(w);
-    ui.set_menu_h(h);
+    ui.set_song_w(w);
+    ui.set_song_h(h);
+    let (w, h) = size("queue");
+    ui.set_queue_w(w);
+    ui.set_queue_h(h);
+    let (w, h) = size("settings");
+    ui.set_settings_w(w);
+    ui.set_settings_h(h);
     let (w, h) = size("volume");
     ui.set_volume_w(w);
     ui.set_volume_h(h);
@@ -1932,15 +1965,42 @@ fn place_windows(ui: &Popup, saved: Option<&BTreeMap<String, [i32; 2]>>) {
 }
 
 fn apply_layout(ui: &Popup) {
-    let saved = PREFS.with(|p| p.borrow().cells.clone());
+    let (saved, spans) = PREFS.with(|p| {
+        let p = p.borrow();
+        (p.cells.clone(), p.spans.clone())
+    });
+    load_spans(spans.as_ref());
     place_windows(ui, saved.as_ref());
 }
 
-/// Saves a layout (None: back to the default).
+/// Saved sizes into SPANS, kept inside each window's limits.
+fn load_spans(spans: Option<&BTreeMap<String, [i32; 2]>>) {
+    let map = WINDOWS
+        .iter()
+        .filter_map(|n| {
+            let [w, h] = *spans?.get(*n)?;
+            let ((w0, h0), (w1, h1)) = span_limits(n);
+            Some((*n, (w.clamp(w0, w1), h.clamp(h0, h1))))
+        })
+        .collect();
+    SPANS.with(|s| *s.borrow_mut() = map);
+}
+
+/// Saves a layout (None: back to the default), with any sizes changed in edit mode.
 fn save_layout(ui: &Popup, cells: Option<BTreeMap<String, [i32; 2]>>) {
+    let spans = cells.as_ref().and_then(|_| {
+        let s: BTreeMap<String, [i32; 2]> = SPANS.with(|s| {
+            s.borrow()
+                .iter()
+                .map(|(n, (w, h))| (n.to_string(), [*w, *h]))
+                .collect()
+        });
+        (!s.is_empty()).then_some(s)
+    });
     PREFS.with(|p| {
         let mut p = p.borrow_mut();
         p.cells = cells;
+        p.spans = spans;
         if let Err(e) = p.save() {
             ui.set_status(e.into());
         }
@@ -1974,6 +2034,42 @@ fn drag_to(ui: &Popup, name: &str, x: f32, y: f32) -> (f32, f32) {
         ox + cell.0 as f32 * cw + GAP / 2.0,
         oy + cell.1 as f32 * ch + GAP / 2.0,
     )
+}
+
+/// Edit mode: a window's corner handle moved (dx, dy) px since it was grabbed. Every half
+/// cell of movement grows or shrinks it by a cell (within its limits and the grid); windows
+/// it now covers move to the nearest free cells.
+fn resize_by(ui: &Popup, name: &str, dx: f32, dy: f32) {
+    let (cw, ch, _, _) = geometry(ui);
+    let (steps_w, steps_h) = ((dx / cw).round() as i32, (dy / ch).round() as i32);
+    if steps_w == 0 && steps_h == 0 {
+        return;
+    }
+    let sides = sides(ui);
+    let Some(key) = WINDOWS.iter().copied().find(|n| *n == name) else {
+        return;
+    };
+    let (col, row) = CELLS.with(|c| c.borrow().get(key).copied().unwrap_or((0, 0)));
+    let (w, h) = span(sides, key);
+    let ((w0, h0), (w1, h1)) = span_limits(key);
+    let new = (
+        (w + steps_w).clamp(w0, w1.min(COLS - col)),
+        (h + steps_h).clamp(h0, h1.min(ROWS - row)),
+    );
+    if new == (w, h) {
+        return;
+    }
+    LAYOUT_MOVED.set(true);
+    SPANS.with(|s| s.borrow_mut().insert(key, new));
+    let mut places: HashMap<&'static str, (i32, i32)> = GRAB_SNAPSHOT.with(|g| g.borrow().clone());
+    if places.is_empty() {
+        places = CELLS.with(|c| c.borrow().clone());
+    }
+    places.insert(key, (col, row));
+    settle(&mut places, &shown_windows(ui), sides, Some(key), DIMS);
+    CELLS.with(|c| *c.borrow_mut() = places);
+    apply_cells(ui);
+    mark_blocked(ui);
 }
 
 /// The window nearest to `from` on its `dir` side ("left", "right", "up", "down"): the one
@@ -2098,6 +2194,23 @@ mod tests {
         assert_eq!(neighbour(all[1].1, "left", &all), Some("song"));
         assert_eq!(neighbour(main, "down", &all), Some("settings"));
         assert_eq!(neighbour(main, "right", &all), None);
+    }
+
+    #[test]
+    fn sizes_stay_inside_their_limits() {
+        let mut saved = BTreeMap::new();
+        saved.insert("main".to_string(), [20, 1]);
+        saved.insert("volume".to_string(), [2, 5]);
+        load_spans(Some(&saved));
+        assert_eq!(span(ALL, "main"), (8, 3));
+        assert_eq!(span(ALL, "volume"), (2, 5));
+        assert_eq!(
+            span(ALL, "song"),
+            (2, 4),
+            "unchanged windows keep the default"
+        );
+        load_spans(None);
+        assert_eq!(span(ALL, "main"), (4, 4));
     }
 
     #[test]
