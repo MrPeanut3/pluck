@@ -71,8 +71,8 @@ An artist opens into their albums and singles (Spotify removed the artist top-tr
        match app-id="^pluck$"
        open-floating true
        open-focused true
-       // centres the panel on a 1920x1080 output (the window is 1306x620, panel at 420,40)
-       default-floating-position x=196 y=208 relative-to="top-left"
+       // centres the panel on a 1920x1080 output (the window is 1160x620, panel at 345,40)
+       default-floating-position x=271 y=208 relative-to="top-left"
        geometry-corner-radius 0
        clip-to-geometry false
        focus-ring { off; }

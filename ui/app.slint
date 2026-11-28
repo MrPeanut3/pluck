@@ -22,10 +22,18 @@ global Theme {
     out property <length> row-h: 56px;
     // Where the panel sits in the see-through window: room for the dock on the left,
     // and for shadows around it.
-    out property <length> panel-x: 420px;
+    // Everything outside the panel (dock, source options, volume bar) sits on one rhythm:
+    // a 12px gap, the same as between the panel's own blocks, and lined up with the
+    // panel's top and bottom edges.
+    out property <length> float-gap: 12px;
+    out property <length> dock-w: 83px;
+    out property <length> dock-h: 62px;
+    out property <length> option-w: 58px;
+    // Where the panel sits in the see-through window: room on the left for the dock plus
+    // three source options, on the right for the volume bar, and 40px around for shadows.
+    out property <length> panel-x: 40px + 3 * (self.option-w + self.float-gap) + self.dock-w + self.float-gap;
     out property <length> panel-y: 40px;
-    // Room right of the panel for the volume bar: an 83px gap, then the 83px bar.
-    out property <length> side-w: 166px;
+    out property <length> side-w: self.float-gap + self.dock-w;
 }
 
 // Lucide icons (lucide.dev, ISC licence), 24x24 viewbox.
@@ -341,8 +349,8 @@ component DockBox inherits Rectangle {
     in property <color> accent;
     out property <bool> hovered: ta.has-hover;
     callback clicked;
-    width: 83px;
-    height: 62px;
+    width: Theme.dock-w;
+    height: Theme.dock-h;
     border-radius: 14px;
     background: ta.pressed ? #1a1b20 : ta.has-hover ? #131418 : Theme.bg;
     border-width: 1px;
@@ -386,7 +394,7 @@ component DockOption inherits Rectangle {
     in property <color> accent;
     out property <bool> hovered: ta.has-hover;
     callback clicked;
-    width: 58px;
+    width: Theme.option-w;
     height: 43px;
     border-radius: 11px;
     background: root.current ? Theme.bg.mix(root.accent, 0.8) : ta.has-hover ? #131418 : Theme.bg;
@@ -964,17 +972,21 @@ export component Popup inherits Window {
         running: root.source-open && !root.source-hover;
         triggered => { root.source-open = false; }
     }
-    property <length> dock-x: Theme.panel-x - 116px;
+    property <length> dock-x: Theme.panel-x - Theme.float-gap - Theme.dock-w;
+    // Four boxes from the panel's top edge to its bottom edge, evenly spaced.
+    property <length> dock-step: (540px - Theme.dock-h) / 3;
+    property <length> option-step: Theme.option-w + Theme.float-gap;
+    property <length> option-y: Theme.panel-y + (Theme.dock-h - 43px) / 2;
     strip := TouchArea {
         x: 20px;
-        y: Theme.panel-y + 56px;
-        width: root.dock-x + 83px - 20px;
+        y: Theme.panel-y;
+        width: root.dock-x + Theme.dock-w - 20px;
         height: 62px;
         enabled: root.source-open;
     }
     opt2 := DockOption {
-        x: root.source-open ? Theme.panel-x - 393.5px : root.dock-x + 12px;
-        y: Theme.panel-y + 65.5px;
+        x: root.source-open ? root.dock-x - 3 * root.option-step : root.dock-x + 12px;
+        y: root.option-y;
         animate x { duration: 240ms; easing: ease-out; }
         icon: Icons.heart;
         label: "Liked";
@@ -984,8 +996,8 @@ export component Popup inherits Window {
         clicked => { root.switch-tab(2); }
     }
     opt1 := DockOption {
-        x: root.source-open ? Theme.panel-x - 300px : root.dock-x + 12px;
-        y: Theme.panel-y + 65.5px;
+        x: root.source-open ? root.dock-x - 2 * root.option-step : root.dock-x + 12px;
+        y: root.option-y;
         animate x { duration: 200ms; easing: ease-out; }
         icon: Icons.list-music;
         label: "Playlists";
@@ -995,8 +1007,8 @@ export component Popup inherits Window {
         clicked => { root.switch-tab(1); }
     }
     opt0 := DockOption {
-        x: root.source-open ? Theme.panel-x - 206.5px : root.dock-x + 12px;
-        y: Theme.panel-y + 65.5px;
+        x: root.source-open ? root.dock-x - root.option-step : root.dock-x + 12px;
+        y: root.option-y;
         animate x { duration: 160ms; easing: ease-out; }
         icon: Icons.clock;
         label: "Recent";
@@ -1007,7 +1019,7 @@ export component Popup inherits Window {
     }
     source-box := DockBox {
         x: root.dock-x;
-        y: Theme.panel-y + 56px;
+        y: Theme.panel-y;
         icon: root.tab == 1 ? Icons.list-music : root.tab == 2 ? Icons.heart : Icons.clock;
         label: root.tab == 1 ? "Playlists" : root.tab == 2 ? "Liked" : "Recent";
         active: root.source-open;
@@ -1016,7 +1028,7 @@ export component Popup inherits Window {
     }
     DockBox {
         x: root.dock-x;
-        y: Theme.panel-y + 178px;
+        y: Theme.panel-y + root.dock-step;
         icon: Icons.speaker;
         label: "Devices";
         active: root.top-view == "devices";
@@ -1025,7 +1037,7 @@ export component Popup inherits Window {
     }
     DockBox {
         x: root.dock-x;
-        y: Theme.panel-y + 300px;
+        y: Theme.panel-y + 2 * root.dock-step;
         icon: Icons.list-end;
         label: "Queue";
         active: root.top-view == "queue";
@@ -1034,7 +1046,7 @@ export component Popup inherits Window {
     }
     DockBox {
         x: root.dock-x;
-        y: Theme.panel-y + 422px;
+        y: Theme.panel-y + 3 * root.dock-step;
         icon: Icons.settings;
         label: "Settings";
         active: root.top-view == "settings";
@@ -1042,15 +1054,16 @@ export component Popup inherits Window {
         clicked => { root.open-panel("settings"); }
     }
 
-    // Volume: a tall bar floating right of the panel, mirroring the dock (Lukas's design).
+    // Volume: a tall bar right of the panel, mirroring the dock (Lukas's design), as tall as
+    // the panel.
     // The track fills from the bottom in the accent colour. Click or drag to set it,
     // scroll over it (or Ctrl+Up/Down) to step it.
     Rectangle {
-        x: Theme.panel-x + 680px + 83px;
-        y: Theme.panel-y + 27px;
-        width: 83px;
-        height: 486px;
-        border-radius: 15px;
+        x: Theme.panel-x + 680px + Theme.float-gap;
+        y: Theme.panel-y;
+        width: Theme.dock-w;
+        height: 540px;
+        border-radius: 14px;
         background: vol-ta.has-hover ? #131418 : Theme.bg;
         border-width: 1px;
         border-color: vol-ta.pressed ? root.accent.with-alpha(0.5) : vol-ta.has-hover ? #ffffff24 : #ffffff14;
