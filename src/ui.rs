@@ -301,7 +301,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Ctrl+Up/Down or scrolling the now-playing card. Shown at once, sent once keys stop.
+    // Ctrl+Up/Down or scrolling (card or volume bar): step by the volume step setting.
     {
         let weak = ui.as_weak();
         let api = api.clone();
@@ -313,19 +313,15 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             let step = PREFS.with(|p| p.borrow().volume_step);
             let volume = (ui.get_np_volume() + delta * step).clamp(0, 100);
             ui.set_np_volume(volume);
-            let generation = VOL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-            let weak = weak.clone();
-            let api = api.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(150));
-                if VOL_GEN.load(Ordering::SeqCst) != generation {
-                    return;
-                }
-                if let Err(e) = api.set_volume(volume as u8) {
-                    let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(e.into()));
-                }
-            });
+            send_volume(&weak, &api, volume);
         });
+    }
+
+    // Clicking or dragging on the volume bar (the bar already shows the new level).
+    {
+        let weak = ui.as_weak();
+        let api = api.clone();
+        ui.on_set_volume(move |volume| send_volume(&weak, &api, volume.clamp(0, 100)));
     }
 
     {
@@ -400,6 +396,23 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
     }
 
     ui.run()
+}
+
+/// Sends a volume once it stops changing (keys repeat and drags move fast), so Spotify gets
+/// the last value instead of a burst of requests.
+fn send_volume(weak: &slint::Weak<Popup>, api: &Arc<Api>, volume: i32) {
+    let generation = VOL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let weak = weak.clone();
+    let api = api.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        if VOL_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Err(e) = api.set_volume(volume as u8) {
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(e.into()));
+        }
+    });
 }
 
 fn top_uri() -> Option<String> {

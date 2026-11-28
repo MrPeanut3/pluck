@@ -24,6 +24,8 @@ global Theme {
     // and for shadows around it.
     out property <length> panel-x: 420px;
     out property <length> panel-y: 40px;
+    // Room right of the panel for the volume bar: an 83px gap, then the 83px bar.
+    out property <length> side-w: 166px;
 }
 
 // Lucide icons (lucide.dev, ISC licence), 24x24 viewbox.
@@ -426,7 +428,7 @@ export component Popup inherits Window {
     title: "Pluck";
     no-frame: true;
     // Bigger than the panel and see-through: the dock floats beside the panel.
-    width: Theme.panel-x + 680px + 40px;
+    width: Theme.panel-x + 680px + Theme.side-w + 40px;
     height: Theme.panel-y * 2 + 540px;
     background: transparent;
     default-font-family: "Hanken Grotesk";
@@ -481,6 +483,8 @@ export component Popup inherits Window {
     callback switch-search-tab(int);
     callback open-panel(string);
     callback change-volume(int);
+    // A new volume picked on the volume bar (np-volume is already set).
+    callback set-volume(int);
     callback dismiss();
 
     // Only the rows on screen exist, so long playlists stay cheap.
@@ -785,26 +789,6 @@ export component Popup inherits Window {
                                     color: Theme.faint;
                                     vertical-alignment: center;
                                 }
-                                if root.np-has-volume: HorizontalLayout {
-                                    spacing: 4px;
-                                    padding-left: 4px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Icon {
-                                            icon: root.np-volume == 0 ? Icons.volume-x : Icons.volume;
-                                            tint: Theme.faint;
-                                            width: 12px;
-                                            height: 12px;
-                                        }
-                                    }
-                                    Text {
-                                        min-width: 28px;
-                                        text: root.np-volume + "%";
-                                        font-size: 11px;
-                                        color: Theme.faint;
-                                        vertical-alignment: center;
-                                    }
-                                }
                             }
                         }
                         VerticalLayout {
@@ -1056,5 +1040,91 @@ export component Popup inherits Window {
         active: root.top-view == "settings";
         accent: root.accent;
         clicked => { root.open-panel("settings"); }
+    }
+
+    // Volume: a tall bar floating right of the panel, mirroring the dock (Lukas's design).
+    // The track fills from the bottom in the accent colour. Click or drag to set it,
+    // scroll over it (or Ctrl+Up/Down) to step it.
+    Rectangle {
+        x: Theme.panel-x + 680px + 83px;
+        y: Theme.panel-y + 27px;
+        width: 83px;
+        height: 486px;
+        border-radius: 15px;
+        background: vol-ta.has-hover ? #131418 : Theme.bg;
+        border-width: 1px;
+        border-color: vol-ta.pressed ? root.accent.with-alpha(0.5) : vol-ta.has-hover ? #ffffff24 : #ffffff14;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000066;
+        animate background, border-color { duration: 140ms; }
+        // Dimmed while the player can't change volume (or nothing is playing).
+        opacity: root.np-has-volume ? 1 : 0.45;
+
+        track := Rectangle {
+            x: 20px;
+            y: 20px;
+            width: 43px;
+            height: parent.height - 40px;
+            border-radius: 15px;
+            clip: true;
+            background: #ffffff0d;
+            Rectangle {
+                x: 0;
+                width: parent.width;
+                height: parent.height * Math.clamp(root.np-volume, 0, 100) / 100;
+                y: parent.height - self.height;
+                background: root.accent;
+                animate height { duration: 120ms; easing: ease-out; }
+            }
+            Text {
+                y: 12px;
+                width: parent.width;
+                text: root.np-has-volume ? root.np-volume : "";
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                // Dark once the fill reaches the number.
+                color: root.np-volume >= 94 ? Theme.bg : Theme.dim;
+            }
+            Icon {
+                x: (parent.width - 16px) / 2;
+                y: parent.height - 28px;
+                width: 16px;
+                height: 16px;
+                icon: root.np-volume == 0 || !root.np-has-volume ? Icons.volume-x : Icons.volume;
+                tint: root.np-volume >= 6 ? Theme.bg : Theme.dim;
+            }
+            vol-ta := TouchArea {
+                enabled: root.np-has-volume;
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                        root.pick-volume(self.mouse-y);
+                    }
+                }
+                moved => {
+                    if (self.pressed) {
+                        root.pick-volume(self.mouse-y);
+                    }
+                }
+                scroll-event(e) => {
+                    if (e.delta-y > 0) {
+                        root.change-volume(1);
+                    } else if (e.delta-y < 0) {
+                        root.change-volume(-1);
+                    }
+                    accept
+                }
+            }
+        }
+    }
+
+    function pick-volume(y: length) {
+        let v = Math.clamp(Math.round((1 - y / track.height) * 100), 0, 100);
+        if (v != root.np-volume) {
+            root.np-volume = v;
+            root.set-volume(v);
+        }
     }
 }
