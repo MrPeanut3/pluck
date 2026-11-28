@@ -36,7 +36,7 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 
 ## The bar and the windows
 
-The keybind opens only a bar: play/pause, the song, its time, and a gear for Settings. Hovering the bar (or Enter) opens a row of windows above it, all on one 12px gap like tiled windows:
+The keybind opens only a bar: play/pause, the song, its time, and a gear for Settings, with a small tab under its middle for previous / next (it grows out of the bar, no gap). Hovering the bar (or Enter) opens a row of windows above it, all on one 12px gap like tiled windows:
 
 - **Song**: the playing song's cover. Like it, add it to one of your playlists, or open its album or artist in the main window.
 - **Queue**: what plays next. Enter skips ahead to that song.

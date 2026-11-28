@@ -78,6 +78,8 @@ global Theme {
     out property <length> menu-w: 293px;
     out property <length> volume-w: 83px;
     out property <length> bar-h: 64px;
+    // The tab under the bar's middle with previous / next (part of the bar's footprint).
+    out property <length> tab-h: 42px;
 }
 
 // Lucide icons (lucide.dev, ISC licence), 24x24 viewbox.
@@ -87,6 +89,8 @@ global Icons {
     out property <string> pause: "M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z";
     out property <string> chevron-left: "M 15 18 L 9 12 L 15 6";
     out property <string> chevron-right: "M 9 18 L 15 12 L 9 6";
+    out property <string> next: "M 5 4 L 15 12 L 5 20 Z M 19 5 L 19 19";
+    out property <string> prev: "M 19 20 L 9 12 L 19 4 Z M 5 19 L 5 5";
     out property <string> music: "M 9 18 L 9 5 L 21 3 L 21 16 M 9 18 A 3 3 0 1 1 3 18 A 3 3 0 1 1 9 18 Z M 21 16 A 3 3 0 1 1 15 16 A 3 3 0 1 1 21 16 Z";
     out property <string> list-music: "M 21 15 L 21 6 M 21 15.5 A 2.5 2.5 0 1 1 16 15.5 A 2.5 2.5 0 1 1 21 15.5 Z M 12 12 L 3 12 M 16 6 L 3 6 M 12 18 L 3 18";
     out property <string> disc: "M 22 12 A 10 10 0 1 1 2 12 A 10 10 0 1 1 22 12 Z M 14 12 A 2 2 0 1 1 10 12 A 2 2 0 1 1 14 12 Z";
@@ -1647,6 +1651,75 @@ export component Popup inherits Window {
                 grab => { root.drag-grab("bar"); }
                 drag-by(dx, dy) => { root.drag("bar", dx, dy); }
                 drop => { root.drag-drop("bar"); }
+            }
+        }
+
+        // ---- The tab under the bar: previous / next. It grows out of the bar's bottom edge
+        // (same surface, inward-curved corners where it meets the bar), not a window of its own.
+        Rectangle {
+            // 104px body plus a 12px inward curve on each side.
+            width: 128px;
+            height: 45px;
+            x: root.bar-x + (root.bar-w - self.width) / 2;
+            // Starts 2px inside the bar so it covers the bar's bottom border where they join.
+            y: root.bar-y + Theme.bar-h - 2px + (root.appeared ? 0px : 8px);
+            opacity: root.appeared ? 1 : 0;
+            animate opacity { duration: 180ms; easing: ease-out; }
+            animate y { duration: root.editing ? 0ms : 180ms; easing: ease-out; }
+            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 128;
+                viewbox-height: 45;
+                fill: Theme.bg;
+                commands: "M 0 0 L 0 1 A 12 12 0 0 1 12 13 L 12 30 A 14 14 0 0 0 26 44 L 102 44 A 14 14 0 0 0 116 30 L 116 13 A 12 12 0 0 1 128 1 L 128 0 Z";
+            }
+            // The outline, continuing the bar's border (no line where they join).
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 128;
+                viewbox-height: 45;
+                fill: transparent;
+                stroke: Theme.border;
+                stroke-width: 1px;
+                commands: "M 0 1.5 A 11.5 11.5 0 0 1 11.5 13 L 11.5 30 A 14.5 14.5 0 0 0 26 44.5 L 102 44.5 A 14.5 14.5 0 0 0 116.5 30 L 116.5 13 A 11.5 11.5 0 0 1 128 1.5";
+            }
+            // Clicks on the tab's empty spots stop here instead of closing Pluck.
+            TouchArea {
+                x: 12px;
+                width: 104px;
+            }
+            HorizontalLayout {
+                x: 12px;
+                y: 2px;
+                width: 104px;
+                height: 42px;
+                alignment: center;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.prev;
+                        size: 32px;
+                        radius: 10px;
+                        tint: Theme.dim;
+                        enabled: root.np-visible && !root.editing;
+                        clicked => { root.skip(false); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.next;
+                        size: 32px;
+                        radius: 10px;
+                        tint: Theme.dim;
+                        enabled: root.np-visible && !root.editing;
+                        clicked => { root.skip(true); }
+                    }
+                }
             }
         }
 

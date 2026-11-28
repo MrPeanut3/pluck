@@ -1534,6 +1534,8 @@ const VOLUME_W: f32 = 83.0;
 const MAIN_W: f32 = 680.0;
 const MAIN_H: f32 = 540.0;
 const BAR_H: f32 = 64.0;
+/// The tab with previous / next under the bar's middle, counted as part of the bar.
+const TAB_H: f32 = 42.0;
 /// Snap when this close (px) to another window's edge.
 const SNAP: f32 = 8.0;
 const WINDOWS: [&str; 6] = ["bar", "song", "queue", "volume", "main", "settings"];
@@ -1571,7 +1573,7 @@ fn own_offset() -> Option<(f32, f32)> {
 
 fn window_size(ui: &Popup, name: &str) -> (f32, f32) {
     match name {
-        "bar" => (ui.get_bar_w(), BAR_H),
+        "bar" => (ui.get_bar_w(), BAR_H + TAB_H),
         "volume" => (VOLUME_W, MAIN_H),
         "main" => (MAIN_W, MAIN_H),
         _ => (MENU_W, MAIN_H),
@@ -1643,7 +1645,7 @@ fn default_layout(
     let row_w = span(song, MENU_W) + span(queue, MENU_W) + span(volume, VOLUME_W) + MAIN_W;
     let group_w = row_w + if settings { GAP + MENU_W } else { 0.0 };
     let gx = ((sw - group_w) / 2.0).max(0.0).round();
-    let gy = ((sh - (MAIN_H + GAP + BAR_H)) / 2.0).max(0.0).round();
+    let gy = ((sh - (MAIN_H + GAP + BAR_H + TAB_H)) / 2.0).max(0.0).round();
     let song_x = gx;
     let queue_x = song_x + span(song, MENU_W);
     let volume_x = queue_x + span(queue, MENU_W);
