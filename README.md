@@ -91,3 +91,14 @@ For development, `pluck api GET /me/player [key=value ...] [body=JSON]` sends an
 ## Spotify API limits (dev-mode apps, since Feb 2026)
 
 Owner needs Premium, max 5 users per app, search returns at most 10 results per type, an artist's albums at most 10 per page.
+
+## License
+
+MIT, see `LICENSE`. Bundled parts keep their own licenses:
+
+- `vendor/softbuffer`: softbuffer 0.4.8 (MIT or Apache-2.0) with a 2-line patch, see `vendor/softbuffer/PLUCK-PATCH.md`.
+- `ui/fonts`: Hanken Grotesk (SIL Open Font License, `ui/fonts/OFL.txt`).
+- Icons: paths from [Lucide](https://lucide.dev) (ISC).
+
+Pluck isn't affiliated with Spotify. It uses Spotify's Web API with your own developer app, and plays through [librespot](https://github.com/librespot-org/librespot).
+

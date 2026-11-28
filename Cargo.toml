@@ -2,6 +2,9 @@
 name = "pluck"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+description = "A popup-only Spotify picker for Linux (Wayland/niri): press a key, pick a song, it closes."
+repository = "https://github.com/MrPeanut3/pluck"
 
 [dependencies]
 base64 = "0.22"
