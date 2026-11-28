@@ -46,7 +46,9 @@ The keybind opens only a bar: play/pause, the song, its time, and a gear for Set
 
 The window with the keyboard has a lighter border; click a window to give it the keyboard. Clicking the empty area around the windows closes Pluck.
 
-Settings (saved in `~/.config/pluck/settings.json`): what the keybind opens (the bar, or everything), which side windows to show (Song, Queue, Volume), close after picking a song, which source to open on (Recent, Playlists, Liked or the last one used), and the volume step.
+Settings (saved in `~/.config/pluck/settings.json`): what the keybind opens (the bar, or everything), which side windows to show (Song, Queue, Volume), close after picking a song, which source to open on (Recent, Playlists, Liked or the last one used), the volume step, and window positions.
+
+**Window positions** opens edit mode: drag any window (the bar too) anywhere on the screen. A dragged window snaps to the other windows' edges (lined up, or one 12px gap away) and to the screen's centre lines when close, otherwise to a 4px grid. Done (or Enter) keeps the layout, Cancel (or Esc) puts the windows back, Reset goes back to the default centred row. Pluck's window covers the screen (it asks niri for the output's size and where it was placed, and shrinks to stay below a top bar), and the empty part is see-through.
 
 The look follows a shadcn-style dark theme (DM Sans, Geist Mono for times, neutral greys, 16px radius); the accent comes from the playing song's cover.
 
@@ -82,8 +84,8 @@ An artist opens into their albums and singles (Spotify removed the artist top-tr
        match app-id="^pluck$"
        open-floating true
        open-focused true
-       // centres it on a 1920x1080 output (the window is 1770x696)
-       default-floating-position x=75 y=192 relative-to="top-left"
+       // the window covers the output; Pluck places its own windows inside it
+       default-floating-position x=0 y=0 relative-to="top-left"
        geometry-corner-radius 0
        clip-to-geometry false
        focus-ring { off; }

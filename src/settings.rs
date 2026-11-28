@@ -3,6 +3,7 @@
 
 use crate::config::config_dir;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,6 +22,9 @@ pub struct Settings {
     pub song_window: bool,
     pub queue_window: bool,
     pub volume_window: bool,
+    /// Where each window sits (top-left, in px from the screen's top-left), set in edit mode.
+    /// None: the default tiled layout, centred.
+    pub layout: Option<BTreeMap<String, [f32; 2]>>,
 }
 
 impl Default for Settings {
@@ -34,6 +38,7 @@ impl Default for Settings {
             song_window: true,
             queue_window: true,
             volume_window: true,
+            layout: None,
         }
     }
 }
@@ -99,6 +104,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+    use std::collections::BTreeMap;
 
     #[test]
     fn open_on_steps_through_every_choice_and_back() {
@@ -136,6 +142,16 @@ mod tests {
         assert_eq!(s.start_source(), 0);
         assert!(!s.open_expanded);
         assert!(s.song_window && s.queue_window && s.volume_window);
+    }
+
+    #[test]
+    fn layout_round_trips() {
+        let mut s = Settings::default();
+        let mut l = BTreeMap::new();
+        l.insert("main".to_string(), [120.0, 40.0]);
+        s.layout = Some(l);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.layout.unwrap()["main"], [120.0, 40.0]);
     }
 
     #[test]

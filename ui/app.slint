@@ -13,6 +13,11 @@ export struct Row {
     kind: int,
 }
 
+export struct Pos {
+    x: length,
+    y: length,
+}
+
 // A row in the Song, Queue or Settings window.
 export struct MenuRow {
     // 0 action (icon + label), 1 song or playlist (cover + two lines), 2 setting (label + value)
@@ -540,12 +545,55 @@ component Empty inherits VerticalLayout {
     }
 }
 
+// Covers a window in edit mode: drag it anywhere.
+component EditCover inherits Rectangle {
+    in property <string> label;
+    in property <color> accent;
+    // The pointer moved this far since the window was grabbed (the window follows).
+    callback drag-by(length, length);
+    background: Theme.bg.with-alpha(0.88);
+    border-radius: Theme.radius;
+    border-width: 2px;
+    border-color: ta.pressed ? root.accent : ta.has-hover ? Theme.dim : Theme.ring;
+    animate border-color { duration: 120ms; }
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        padding: 8px;
+        Text {
+            text: root.label;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        if root.width > 120px: Text {
+            text: "Drag to move";
+            font-size: 12px;
+            color: Theme.dim;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        moved => {
+            if (self.pressed) {
+                root.drag-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+            }
+        }
+    }
+}
+
 export component Popup inherits Window {
     title: "Pluck";
     no-frame: true;
-    // Big enough for every window at once, and see-through: the group sits in the middle.
-    width: Theme.margin * 2 + Theme.menu-w * 3 + Theme.volume-w + Theme.main-w + Theme.gap * 4;
-    height: Theme.margin * 2 + Theme.main-h + Theme.gap + Theme.bar-h;
+    // As big as the screen and see-through, so the windows can sit anywhere (edit mode).
+    in property <length> screen-w: 1920px;
+    in property <length> screen-h: 1080px;
+    width: root.screen-w;
+    height: root.screen-h;
     background: transparent;
     default-font-family: "DM Sans";
     default-font-size: 14px;
@@ -580,6 +628,23 @@ export component Popup inherits Window {
     in-out property <bool> settings-open;
     // The window with the keyboard: "" the main window, or "song", "queue", "volume", "settings".
     in-out property <string> active-window;
+
+    // Where each window sits (set by Pluck: the saved layout, or the default tiled one).
+    in-out property <length> bar-x;
+    in-out property <length> bar-y;
+    in property <length> bar-w: 1385px;
+    in-out property <length> song-x;
+    in-out property <length> song-y;
+    in-out property <length> queue-x;
+    in-out property <length> queue-y;
+    in-out property <length> volume-x;
+    in-out property <length> volume-y;
+    in-out property <length> main-x;
+    in-out property <length> main-y;
+    in-out property <length> settings-x;
+    in-out property <length> settings-y;
+    // Edit mode (Settings > Window positions): every window can be dragged.
+    in-out property <bool> editing;
 
     in property <[Row]> rows;
     in-out property <int> selected: 0;
@@ -633,6 +698,13 @@ export component Popup inherits Window {
     // A new volume picked on the volume bar (np-volume is already set).
     callback set-volume(int);
     callback dismiss();
+    // Edit mode: where a window dragged to (x, y) lands after snapping to edges and the grid.
+    pure callback snap(string, length, length) -> Pos;
+    callback layout-done();
+    callback layout-cancel();
+    callback layout-reset();
+    // Settings opened or closed (the default layout makes room for it).
+    callback settings-toggled();
 
     // Only the rows on screen exist, so long playlists stay cheap.
     property <int> first-visible: Math.max(0, Math.floor(-flick.content-y / Theme.row-h) - 2);
@@ -691,6 +763,7 @@ export component Popup inherits Window {
         root.expand();
         root.settings-open = !root.settings-open;
         root.active-window = root.settings-open ? "settings" : "";
+        root.settings-toggled();
     }
 
     // Shown once the window is up, so the bar fades in instead of popping.
@@ -703,27 +776,61 @@ export component Popup inherits Window {
             keys.focus();
         }
     }
-    property <bool> windows-shown: root.appeared && root.expanded;
 
-    // Where everything goes: the windows in a row, centred, the bar under them as wide.
-    property <length> song-span: root.show-song ? Theme.menu-w + Theme.gap : 0px;
-    property <length> queue-span: root.show-queue ? Theme.menu-w + Theme.gap : 0px;
-    property <length> volume-span: root.show-volume ? Theme.volume-w + Theme.gap : 0px;
-    property <length> settings-span: root.settings-open ? Theme.gap + Theme.menu-w : 0px;
-    property <length> group-w: root.song-span + root.queue-span + root.volume-span + Theme.main-w + root.settings-span;
-    property <length> group-x: (root.width - root.group-w) / 2;
-    property <length> main-x: root.group-x + root.song-span + root.queue-span + root.volume-span;
-    property <length> top: Theme.margin;
-    property <length> bar-y: Theme.margin + Theme.main-h + Theme.gap;
+    property <bool> windows-shown: (root.appeared && root.expanded) || root.editing;
+    // No easing while dragging, or the window would lag behind the pointer.
+    property <duration> move-time: root.editing ? 0ms : 200ms;
+
+    // Edit mode: move a window by the pointer's offset, then snap.
+    function drag(name: string, dx: length, dy: length) {
+        if (name == "bar") {
+            let p = root.snap(name, root.bar-x + dx, root.bar-y + dy);
+            root.bar-x = p.x;
+            root.bar-y = p.y;
+        } else if (name == "song") {
+            let p = root.snap(name, root.song-x + dx, root.song-y + dy);
+            root.song-x = p.x;
+            root.song-y = p.y;
+        } else if (name == "queue") {
+            let p = root.snap(name, root.queue-x + dx, root.queue-y + dy);
+            root.queue-x = p.x;
+            root.queue-y = p.y;
+        } else if (name == "volume") {
+            let p = root.snap(name, root.volume-x + dx, root.volume-y + dy);
+            root.volume-x = p.x;
+            root.volume-y = p.y;
+        } else if (name == "main") {
+            let p = root.snap(name, root.main-x + dx, root.main-y + dy);
+            root.main-x = p.x;
+            root.main-y = p.y;
+        } else {
+            let p = root.snap(name, root.settings-x + dx, root.settings-y + dy);
+            root.settings-x = p.x;
+            root.settings-y = p.y;
+        }
+    }
 
     // The see-through area around the windows: a click there closes Pluck, like clicking
     // outside a menu.
     TouchArea {
-        clicked => { root.dismiss(); }
+        clicked => {
+            if (!root.editing) {
+                root.dismiss();
+            }
+        }
     }
 
     keys := FocusScope {
         capture-key-pressed(event) => {
+            // Edit mode: Enter keeps the new places, Esc puts the windows back.
+            if (root.editing) {
+                if (event.text == Key.Return) {
+                    root.layout-done();
+                } else if (event.text == Key.Escape) {
+                    root.layout-cancel();
+                }
+                return accept;
+            }
             // Anywhere: playback and volume, and the window keys.
             if (event.modifiers.control && event.text == " ") {
                 root.toggle-play();
@@ -876,14 +983,15 @@ export component Popup inherits Window {
 
         // ---- Song window ----
         Win {
-            x: root.group-x;
-            y: root.top + (root.windows-shown ? 0px : 10px);
+            x: root.song-x;
+            y: root.song-y + (root.windows-shown ? 0px : 10px);
             width: Theme.menu-w;
             height: Theme.main-h;
             opacity: root.windows-shown && root.show-song ? 1 : 0;
             visible: self.opacity > 0.01;
-            animate opacity, y { duration: 200ms; delay: 40ms; easing: ease-out; }
-            animate x { duration: 160ms; easing: ease-out; }
+            animate opacity { duration: 200ms; delay: 40ms; easing: ease-out; }
+            animate y { duration: root.move-time; delay: root.editing ? 0ms : 40ms; easing: ease-out; }
+            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
             focused: root.active-window == "song";
             focus-me => { root.active-window = "song"; }
 
@@ -973,18 +1081,24 @@ export component Popup inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
+            if root.editing: EditCover {
+                label: "Song";
+                accent: root.accent;
+                drag-by(dx, dy) => { root.drag("song", dx, dy); }
+            }
         }
 
         // ---- Queue window ----
         Win {
-            x: root.group-x + root.song-span;
-            y: root.top + (root.windows-shown ? 0px : 10px);
+            x: root.queue-x;
+            y: root.queue-y + (root.windows-shown ? 0px : 10px);
             width: Theme.menu-w;
             height: Theme.main-h;
             opacity: root.windows-shown && root.show-queue ? 1 : 0;
             visible: self.opacity > 0.01;
-            animate opacity, y { duration: 200ms; delay: 70ms; easing: ease-out; }
-            animate x { duration: 160ms; easing: ease-out; }
+            animate opacity { duration: 200ms; delay: 70ms; easing: ease-out; }
+            animate y { duration: root.move-time; delay: root.editing ? 0ms : 70ms; easing: ease-out; }
+            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
             focused: root.active-window == "queue";
             focus-me => { root.active-window = "queue"; }
 
@@ -1024,18 +1138,24 @@ export component Popup inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
+            if root.editing: EditCover {
+                label: "Queue";
+                accent: root.accent;
+                drag-by(dx, dy) => { root.drag("queue", dx, dy); }
+            }
         }
 
         // ---- Volume window: one slim bar, filled from the bottom ----
         Win {
-            x: root.group-x + root.song-span + root.queue-span;
-            y: root.top + (root.windows-shown ? 0px : 10px);
+            x: root.volume-x;
+            y: root.volume-y + (root.windows-shown ? 0px : 10px);
             width: Theme.volume-w;
             height: Theme.main-h;
             opacity: root.windows-shown && root.show-volume ? 1 : 0;
             visible: self.opacity > 0.01;
-            animate opacity, y { duration: 200ms; delay: 100ms; easing: ease-out; }
-            animate x { duration: 160ms; easing: ease-out; }
+            animate opacity { duration: 200ms; delay: 100ms; easing: ease-out; }
+            animate y { duration: root.move-time; delay: root.editing ? 0ms : 100ms; easing: ease-out; }
+            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
             focused: root.active-window == "volume";
             focus-me => { root.active-window = "volume"; }
 
@@ -1076,7 +1196,7 @@ export component Popup inherits Window {
                     tint: root.np-volume >= 8 ? Theme.primary-fg : Theme.dim;
                 }
                 TouchArea {
-                    enabled: root.np-has-volume && root.windows-shown;
+                    enabled: root.np-has-volume && root.windows-shown && !root.editing;
                     mouse-cursor: pointer;
                     pointer-event(e) => {
                         if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
@@ -1099,18 +1219,24 @@ export component Popup inherits Window {
                     }
                 }
             }
+            if root.editing: EditCover {
+                label: "Volume";
+                accent: root.accent;
+                drag-by(dx, dy) => { root.drag("volume", dx, dy); }
+            }
         }
 
         // ---- Main window: search and the list ----
         Win {
             x: root.main-x;
-            y: root.top + (root.windows-shown ? 0px : 10px);
+            y: root.main-y + (root.windows-shown ? 0px : 10px);
             width: Theme.main-w;
             height: Theme.main-h;
             opacity: root.windows-shown ? 1 : 0;
             visible: self.opacity > 0.01;
-            animate opacity, y { duration: 200ms; delay: 0ms; easing: ease-out; }
-            animate x { duration: 160ms; easing: ease-out; }
+            animate opacity { duration: 200ms; delay: 0ms; easing: ease-out; }
+            animate y { duration: root.move-time; delay: root.editing ? 0ms : 0ms; easing: ease-out; }
+            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
             focused: root.active-window == "" && (root.show-song || root.show-queue || root.show-volume || root.settings-open);
             focus-me => { root.active-window = ""; }
 
@@ -1320,15 +1446,22 @@ export component Popup inherits Window {
                     }
                 }
             }
+            if root.editing: EditCover {
+                label: "Search and list";
+                accent: root.accent;
+                drag-by(dx, dy) => { root.drag("main", dx, dy); }
+            }
         }
 
         // ---- Settings window (the gear in the bar) ----
         Win {
-            x: root.main-x + Theme.main-w + Theme.gap;
-            y: root.top + (root.settings-open ? 0px : 10px);
-            opacity: root.windows-shown && root.settings-open ? 1 : 0;
+            x: root.settings-x;
+            y: root.settings-y + (root.settings-open || root.editing ? 0px : 10px);
+            opacity: (root.windows-shown && root.settings-open) || root.editing ? 1 : 0;
             visible: self.opacity > 0.01;
-            animate opacity, y { duration: 200ms; easing: ease-out; }
+            animate opacity { duration: 200ms; easing: ease-out; }
+            animate y { duration: root.move-time; easing: ease-out; }
+            animate x { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
             width: Theme.menu-w;
             height: Theme.main-h;
             focused: root.active-window == "settings";
@@ -1358,17 +1491,23 @@ export component Popup inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
+            if root.editing: EditCover {
+                label: "Settings";
+                accent: root.accent;
+                drag-by(dx, dy) => { root.drag("settings", dx, dy); }
+            }
         }
 
         // ---- The bar: what the keybind opens. Hovering it opens the windows above. ----
         bar := Win {
-            x: root.group-x;
+            x: root.bar-x;
             y: root.bar-y + (root.appeared ? 0px : 8px);
-            width: root.group-w;
+            width: root.bar-w;
             height: Theme.bar-h;
             opacity: root.appeared ? 1 : 0;
-            animate opacity, y { duration: 180ms; easing: ease-out; }
-            animate x, width { duration: 160ms; easing: ease-out; }
+            animate opacity { duration: 180ms; easing: ease-out; }
+            animate y { duration: root.editing ? 0ms : 180ms; easing: ease-out; }
+            animate x, width { duration: root.editing ? 0ms : 160ms; easing: ease-out; }
             focused: false;
             // A hint of the cover's colour from the left.
             Rectangle {
@@ -1376,7 +1515,7 @@ export component Popup inherits Window {
             }
             hover := TouchArea {
                 changed has-hover => {
-                    if (self.has-hover) {
+                    if (self.has-hover && !root.editing) {
                         root.expand();
                     }
                 }
@@ -1459,6 +1598,62 @@ export component Popup inherits Window {
                         tint: root.settings-open ? Theme.text : Theme.dim;
                         fill-color: root.settings-open ? Theme.muted : transparent;
                         clicked => { root.toggle-settings(); }
+                    }
+                }
+            }
+            if root.editing: EditCover {
+                label: "Bar";
+                accent: root.accent;
+                drag-by(dx, dy) => { root.drag("bar", dx, dy); }
+            }
+        }
+
+        // ---- Edit mode toolbar, top centre ----
+        if root.editing: Win {
+            x: (root.width - self.width) / 2;
+            y: 24px;
+            width: tools.preferred-width;
+            height: 52px;
+            tools := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: "Window positions";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: "Drag windows anywhere. They snap to each other's edges.";
+                        font-size: 12px;
+                        color: Theme.dim;
+                    }
+                }
+                Rectangle { width: 8px; }
+                VerticalLayout {
+                    alignment: center;
+                    Pill {
+                        label: "Reset";
+                        clicked => { root.layout-reset(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Pill {
+                        label: "Cancel";
+                        clicked => { root.layout-cancel(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Pill {
+                        label: "Done";
+                        active: true;
+                        clicked => { root.layout-done(); }
                     }
                 }
             }

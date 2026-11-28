@@ -2,11 +2,11 @@
 
 use crate::settings::Settings;
 use crate::spotify::{Action, Api, Item, Playback, SearchResults, fmt_time};
-use crate::{MenuRow, Popup, Row};
+use crate::{MenuRow, Popup, Pos, Row};
 use image::RgbaImage;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -45,6 +45,8 @@ enum MenuAction {
     Skip(usize),
     /// Settings: step this setting to its next value.
     Setting(&'static str),
+    /// Settings: edit mode for the window positions.
+    EditLayout,
 }
 
 /// An opened playlist, album or artist. Views stack (artist → album).
@@ -76,6 +78,9 @@ thread_local! {
     static NOW: RefCell<Option<Playback>> = const { RefCell::new(None) };
     /// Whether the playing song is liked (None: not known yet).
     static NOW_LIKED: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Edit mode: a window was dragged / Reset was pressed since edit mode began.
+    static LAYOUT_MOVED: Cell<bool> = const { Cell::new(false) };
+    static LAYOUT_RESET: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
@@ -322,6 +327,64 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Edit mode: snap a dragged window, and keep, drop or reset the new places.
+    {
+        let weak = ui.as_weak();
+        ui.on_snap(move |name, x, y| {
+            let Some(ui) = weak.upgrade() else {
+                return Pos { x, y };
+            };
+            LAYOUT_MOVED.set(true);
+            let (x, y) = snap(&ui, &name, x, y);
+            Pos { x, y }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_layout_done(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if LAYOUT_MOVED.get() {
+                let layout = WINDOWS
+                    .iter()
+                    .map(|n| {
+                        let (x, y) = get_pos(&ui, n);
+                        (n.to_string(), [x.round(), y.round()])
+                    })
+                    .collect();
+                save_layout(&ui, Some(layout));
+            } else if LAYOUT_RESET.get() {
+                save_layout(&ui, None);
+            }
+            ui.set_editing(false);
+            apply_layout(&ui);
+            show_settings_menu(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_layout_cancel(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_editing(false);
+            apply_layout(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_layout_reset(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            LAYOUT_MOVED.set(false);
+            LAYOUT_RESET.set(true);
+            place_windows(&ui, None);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_settings_toggled(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            apply_layout(&ui);
+        });
+    }
+
     // Ctrl+Up/Down or scrolling (card or volume bar): step by the volume step setting.
     {
         let weak = ui.as_weak();
@@ -417,11 +480,39 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         );
     }
 
+    let (sw, sh) = screen_size();
+    ui.set_screen_w(sw);
+    ui.set_screen_h(sh);
     apply_window_prefs(&ui);
     ui.set_expanded(PREFS.with(|p| p.borrow().open_expanded));
     show_settings_menu(&ui);
     if ui.get_expanded() {
         load_panes(&ui, &api);
+    }
+    // niri places the window inside the working area (below a top bar, say), so once it's
+    // up, shrink it by that offset to keep every window on screen.
+    let fit_timer = slint::Timer::default();
+    {
+        let weak = ui.as_weak();
+        fit_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(60),
+            move || {
+                let weak = weak.clone();
+                std::thread::spawn(move || {
+                    let Some((ox, oy)) = own_offset() else { return };
+                    if ox <= 0.0 && oy <= 0.0 {
+                        return;
+                    }
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        let (sw, sh) = screen_size();
+                        ui.set_screen_w(sw - ox.max(0.0));
+                        ui.set_screen_h(sh - oy.max(0.0));
+                        apply_layout(&ui);
+                    });
+                });
+            },
+        );
     }
     let start = PREFS.with(|p| p.borrow().start_source());
     ui.set_tab(start);
@@ -734,6 +825,21 @@ fn show_settings_menu(ui: &Popup) {
             row("Close after picking", on_off(p.close_after_pick), "close"),
             row("Open on", p.open_on_label().into(), "open_on"),
             row("Volume step", format!("{}%", p.volume_step), "volume_step"),
+            (
+                MenuRow {
+                    kind: 2,
+                    title: "Window positions".into(),
+                    value: if p.layout.is_some() {
+                        "Custom"
+                    } else {
+                        "Default"
+                    }
+                    .into(),
+                    chevron: true,
+                    ..Default::default()
+                },
+                MenuAction::EditLayout,
+            ),
         ]
     });
     set_pane_rows(ui, Pane::Settings, rows);
@@ -748,6 +854,7 @@ fn apply_window_prefs(ui: &Popup) {
     ui.set_show_song(song);
     ui.set_show_queue(queue);
     ui.set_show_volume(volume);
+    apply_layout(ui);
     let focus = ui.get_active_window();
     if (focus == "song" && !song) || (focus == "queue" && !queue) || (focus == "volume" && !volume)
     {
@@ -847,6 +954,13 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, pane: Pane, index: i32, action: Men
         MenuAction::Skip(n) => {
             let weak = ui.as_weak();
             run_action(&weak, api, true, move |api| api.skip_n(n).map(|_| ""));
+        }
+        MenuAction::EditLayout => {
+            LAYOUT_MOVED.set(false);
+            LAYOUT_RESET.set(false);
+            ui.set_active_window("".into());
+            ui.set_editing(true);
+            apply_layout(ui);
         }
         MenuAction::Setting(key) => {
             PREFS.with(|p| {
@@ -1384,4 +1498,247 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
         _ => (c, 0.0, x),
     };
     (r + m, g + m, b + m)
+}
+
+// ---- Window layout ----
+
+const GAP: f32 = 12.0;
+const MENU_W: f32 = 293.0;
+const VOLUME_W: f32 = 83.0;
+const MAIN_W: f32 = 680.0;
+const MAIN_H: f32 = 540.0;
+const BAR_H: f32 = 64.0;
+/// Snap when this close (px) to another window's edge.
+const SNAP: f32 = 8.0;
+const WINDOWS: [&str; 6] = ["bar", "song", "queue", "volume", "main", "settings"];
+
+/// The focused output's size, so the see-through window can cover it (niri; else 1920x1080).
+fn screen_size() -> (f32, f32) {
+    std::process::Command::new("niri")
+        .args(["msg", "-j", "focused-output"])
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .and_then(|v| {
+            Some((
+                v["logical"]["width"].as_f64()? as f32,
+                v["logical"]["height"].as_f64()? as f32,
+            ))
+        })
+        .unwrap_or((1920.0, 1080.0))
+}
+
+/// Where niri put this window on its output (its top-left), if niri can tell.
+fn own_offset() -> Option<(f32, f32)> {
+    let out = std::process::Command::new("niri")
+        .args(["msg", "-j", "windows"])
+        .output()
+        .ok()?;
+    let windows: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let me = windows
+        .as_array()?
+        .iter()
+        .find(|w| w["pid"].as_u64() == Some(u64::from(std::process::id())))?;
+    let pos = &me["layout"]["tile_pos_in_workspace_view"];
+    Some((pos[0].as_f64()? as f32, pos[1].as_f64()? as f32))
+}
+
+fn window_size(ui: &Popup, name: &str) -> (f32, f32) {
+    match name {
+        "bar" => (ui.get_bar_w(), BAR_H),
+        "volume" => (VOLUME_W, MAIN_H),
+        "main" => (MAIN_W, MAIN_H),
+        _ => (MENU_W, MAIN_H),
+    }
+}
+
+fn get_pos(ui: &Popup, name: &str) -> (f32, f32) {
+    match name {
+        "bar" => (ui.get_bar_x(), ui.get_bar_y()),
+        "song" => (ui.get_song_x(), ui.get_song_y()),
+        "queue" => (ui.get_queue_x(), ui.get_queue_y()),
+        "volume" => (ui.get_volume_x(), ui.get_volume_y()),
+        "main" => (ui.get_main_x(), ui.get_main_y()),
+        _ => (ui.get_settings_x(), ui.get_settings_y()),
+    }
+}
+
+fn set_pos(ui: &Popup, name: &str, (x, y): (f32, f32)) {
+    match name {
+        "bar" => {
+            ui.set_bar_x(x);
+            ui.set_bar_y(y);
+        }
+        "song" => {
+            ui.set_song_x(x);
+            ui.set_song_y(y);
+        }
+        "queue" => {
+            ui.set_queue_x(x);
+            ui.set_queue_y(y);
+        }
+        "volume" => {
+            ui.set_volume_x(x);
+            ui.set_volume_y(y);
+        }
+        "main" => {
+            ui.set_main_x(x);
+            ui.set_main_y(y);
+        }
+        _ => {
+            ui.set_settings_x(x);
+            ui.set_settings_y(y);
+        }
+    }
+}
+
+/// The windows on screen right now (all of them that are on, in edit mode).
+fn shown_windows(ui: &Popup) -> Vec<&'static str> {
+    WINDOWS
+        .into_iter()
+        .filter(|n| match *n {
+            "song" => ui.get_show_song(),
+            "queue" => ui.get_show_queue(),
+            "volume" => ui.get_show_volume(),
+            "settings" => ui.get_settings_open() || ui.get_editing(),
+            _ => true,
+        })
+        .collect()
+}
+
+/// The default layout: the side windows and the main one in a row with the bar under them,
+/// centred on the screen (Settings, when shown, right of the main window).
+fn default_layout(
+    (sw, sh): (f32, f32),
+    (song, queue, volume): (bool, bool, bool),
+    settings: bool,
+) -> Vec<(&'static str, (f32, f32))> {
+    let span = |on: bool, w: f32| if on { w + GAP } else { 0.0 };
+    let row_w = span(song, MENU_W) + span(queue, MENU_W) + span(volume, VOLUME_W) + MAIN_W;
+    let group_w = row_w + if settings { GAP + MENU_W } else { 0.0 };
+    let gx = ((sw - group_w) / 2.0).max(0.0).round();
+    let gy = ((sh - (MAIN_H + GAP + BAR_H)) / 2.0).max(0.0).round();
+    let song_x = gx;
+    let queue_x = song_x + span(song, MENU_W);
+    let volume_x = queue_x + span(queue, MENU_W);
+    let main_x = volume_x + span(volume, VOLUME_W);
+    vec![
+        ("bar", (gx, gy + MAIN_H + GAP)),
+        ("song", (song_x, gy)),
+        ("queue", (queue_x, gy)),
+        ("volume", (volume_x, gy)),
+        ("main", (main_x, gy)),
+        ("settings", (main_x + MAIN_W + GAP, gy)),
+    ]
+}
+
+/// Puts every window where the saved layout says (or the default layout, for windows it
+/// doesn't place), kept on screen.
+fn place_windows(ui: &Popup, saved: Option<&BTreeMap<String, [f32; 2]>>) {
+    let screen = (ui.get_screen_w(), ui.get_screen_h());
+    let sides = (
+        ui.get_show_song(),
+        ui.get_show_queue(),
+        ui.get_show_volume(),
+    );
+    let span = |on: bool, w: f32| if on { w + GAP } else { 0.0 };
+    ui.set_bar_w(span(sides.0, MENU_W) + span(sides.1, MENU_W) + span(sides.2, VOLUME_W) + MAIN_W);
+    let settings = ui.get_settings_open() || ui.get_editing();
+    for (name, default) in default_layout(screen, sides, settings) {
+        let (x, y) = saved
+            .and_then(|l| l.get(name))
+            .map(|p| (p[0], p[1]))
+            .unwrap_or(default);
+        let (w, h) = window_size(ui, name);
+        set_pos(
+            ui,
+            name,
+            (
+                x.clamp(0.0, (screen.0 - w).max(0.0)),
+                y.clamp(0.0, (screen.1 - h).max(0.0)),
+            ),
+        );
+    }
+}
+
+fn apply_layout(ui: &Popup) {
+    let saved = PREFS.with(|p| p.borrow().layout.clone());
+    place_windows(ui, saved.as_ref());
+}
+
+fn save_layout(ui: &Popup, layout: Option<BTreeMap<String, [f32; 2]>>) {
+    PREFS.with(|p| {
+        let mut p = p.borrow_mut();
+        p.layout = layout;
+        if let Err(e) = p.save() {
+            ui.set_status(e.into());
+        }
+    });
+}
+
+/// Where a window dragged to (x, y) lands: on another window's edge (lined up with it, or
+/// one gap away) or the screen's centre line when close, otherwise on the 4px grid; kept
+/// on screen.
+fn snap(ui: &Popup, name: &str, x: f32, y: f32) -> (f32, f32) {
+    let (sw, sh) = (ui.get_screen_w(), ui.get_screen_h());
+    let (w, h) = window_size(ui, name);
+    let others: Vec<(f32, f32, f32, f32)> = shown_windows(ui)
+        .into_iter()
+        .filter(|n| *n != name)
+        .map(|n| {
+            let (ox, oy) = get_pos(ui, n);
+            let (ow, oh) = window_size(ui, n);
+            (ox, oy, ow, oh)
+        })
+        .collect();
+    let xs = others
+        .iter()
+        .flat_map(|&(ox, _, ow, _)| [ox, ox + ow - w, ox + ow + GAP, ox - GAP - w])
+        .chain([(sw - w) / 2.0]);
+    let ys = others
+        .iter()
+        .flat_map(|&(_, oy, _, oh)| [oy, oy + oh - h, oy + oh + GAP, oy - GAP - h])
+        .chain([(sh - h) / 2.0]);
+    (
+        snap_to(x, xs).clamp(0.0, (sw - w).max(0.0)),
+        snap_to(y, ys).clamp(0.0, (sh - h).max(0.0)),
+    )
+}
+
+fn snap_to(v: f32, candidates: impl Iterator<Item = f32>) -> f32 {
+    candidates
+        .map(|c| ((c - v).abs(), c))
+        .filter(|(d, _)| *d <= SNAP)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, c)| c.round())
+        .unwrap_or((v / 4.0).round() * 4.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snaps_to_a_close_edge_else_the_grid() {
+        assert_eq!(snap_to(103.0, [100.0, 300.0].into_iter()), 100.0);
+        assert_eq!(snap_to(150.0, [100.0, 300.0].into_iter()), 152.0);
+        assert_eq!(snap_to(309.0, [100.0, 300.0].into_iter()), 308.0);
+    }
+
+    #[test]
+    fn default_layout_is_centred_and_tiled() {
+        let l: HashMap<_, _> = default_layout((1920.0, 1080.0), (true, true, true), false)
+            .into_iter()
+            .collect();
+        let row_w = MENU_W * 2.0 + VOLUME_W + MAIN_W + GAP * 3.0;
+        assert_eq!(l["song"].0, ((1920.0 - row_w) / 2.0f32).round());
+        assert_eq!(l["queue"].0, l["song"].0 + MENU_W + GAP);
+        assert_eq!(l["main"].0 + MAIN_W, l["song"].0 + row_w);
+        assert_eq!(l["bar"], (l["song"].0, l["song"].1 + MAIN_H + GAP));
+        // Without side windows the main window sits over the bar's start.
+        let l: HashMap<_, _> = default_layout((1920.0, 1080.0), (false, false, false), false)
+            .into_iter()
+            .collect();
+        assert_eq!(l["main"].0, l["bar"].0);
+    }
 }
