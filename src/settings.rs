@@ -22,9 +22,9 @@ pub struct Settings {
     pub song_window: bool,
     pub queue_window: bool,
     pub volume_window: bool,
-    /// Where each window sits (top-left, in px from the screen's top-left), set in edit mode.
+    /// The grid cell (column, row) of each window's top-left, set in edit mode.
     /// None: the default tiled layout, centred.
-    pub layout: Option<BTreeMap<String, [f32; 2]>>,
+    pub cells: Option<BTreeMap<String, [i32; 2]>>,
 }
 
 impl Default for Settings {
@@ -38,7 +38,7 @@ impl Default for Settings {
             song_window: true,
             queue_window: true,
             volume_window: true,
-            layout: None,
+            cells: None,
         }
     }
 }
@@ -148,10 +148,10 @@ mod tests {
     fn layout_round_trips() {
         let mut s = Settings::default();
         let mut l = BTreeMap::new();
-        l.insert("main".to_string(), [120.0, 40.0]);
-        s.layout = Some(l);
+        l.insert("main".to_string(), [6, 1]);
+        s.cells = Some(l);
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert_eq!(back.layout.unwrap()["main"], [120.0, 40.0]);
+        assert_eq!(back.cells.unwrap()["main"], [6, 1]);
     }
 
     #[test]

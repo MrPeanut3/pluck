@@ -652,6 +652,16 @@ export component Popup inherits Window {
     in-out property <length> bar-x;
     in-out property <length> bar-y;
     in property <length> bar-w: 1385px;
+    // Window sizes: whole grid cells (set by Pluck from the screen size).
+    in property <length> main-w: 680px;
+    in property <length> main-h: 540px;
+    in property <length> menu-w: 293px;
+    in property <length> menu-h: 540px;
+    in property <length> volume-w: 83px;
+    in property <length> volume-h: 540px;
+    // The grid windows snap to (edit mode draws it).
+    in property <int> grid-cols: 12;
+    in property <int> grid-rows: 8;
     in-out property <length> song-x;
     in-out property <length> song-y;
     in-out property <length> queue-x;
@@ -1009,12 +1019,28 @@ export component Popup inherits Window {
             reject
         }
 
+        // ---- Edit mode: the grid the windows snap to ----
+        if root.editing: Rectangle {
+            for i in root.grid-cols - 1: Rectangle {
+                x: (i + 1) * root.width / root.grid-cols;
+                width: 1px;
+                height: root.height;
+                background: #ffffff1a;
+            }
+            for j in root.grid-rows - 1: Rectangle {
+                y: (j + 1) * root.height / root.grid-rows;
+                height: 1px;
+                width: root.width;
+                background: #ffffff1a;
+            }
+        }
+
         // ---- Song window ----
         Win {
             x: root.song-x;
             y: root.song-y + (root.windows-shown ? 0px : 10px);
-            width: Theme.menu-w;
-            height: Theme.main-h;
+            width: root.menu-w;
+            height: root.menu-h;
             opacity: root.windows-shown && root.show-song ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 40ms; easing: ease-out; }
@@ -1040,8 +1066,8 @@ export component Popup inherits Window {
                     HorizontalLayout {
                         alignment: center;
                         Cover {
-                            width: 210px;
-                            height: 210px;
+                            width: Math.min(210px, root.menu-h - 312px, root.menu-w - 32px);
+                            height: self.width;
                             border-radius: Theme.radius-sm;
                             art: root.np-art;
                             has-art: root.has-np-art;
@@ -1129,8 +1155,8 @@ export component Popup inherits Window {
         Win {
             x: root.queue-x;
             y: root.queue-y + (root.windows-shown ? 0px : 10px);
-            width: Theme.menu-w;
-            height: Theme.main-h;
+            width: root.menu-w;
+            height: root.menu-h;
             opacity: root.windows-shown && root.show-queue ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 70ms; easing: ease-out; }
@@ -1195,8 +1221,8 @@ export component Popup inherits Window {
         Win {
             x: root.volume-x;
             y: root.volume-y + (root.windows-shown ? 0px : 10px);
-            width: Theme.volume-w;
-            height: Theme.main-h;
+            width: root.volume-w;
+            height: root.volume-h;
             opacity: root.windows-shown && root.show-volume ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 100ms; easing: ease-out; }
@@ -1285,8 +1311,8 @@ export component Popup inherits Window {
         Win {
             x: root.main-x;
             y: root.main-y + (root.windows-shown ? 0px : 10px);
-            width: Theme.main-w;
-            height: Theme.main-h;
+            width: root.main-w;
+            height: root.main-h;
             opacity: root.windows-shown ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: 200ms; delay: 0ms; easing: ease-out; }
@@ -1526,8 +1552,8 @@ export component Popup inherits Window {
             animate opacity { duration: 200ms; easing: ease-out; }
             animate y { duration: root.dragging == "settings" ? 0ms : root.editing ? 160ms : 200ms; easing: ease-out; }
             animate x { duration: root.dragging == "settings" ? 0ms : 160ms; easing: ease-out; }
-            width: Theme.menu-w;
-            height: Theme.main-h;
+            width: root.menu-w;
+            height: root.menu-h;
             focused: root.active-window == "settings";
             focus-me => { root.active-window = "settings"; }
             VerticalLayout {
@@ -1779,7 +1805,7 @@ export component Popup inherits Window {
                         color: Theme.text;
                     }
                     Text {
-                        text: "Drag windows anywhere. They snap to edges and push others out of the way.";
+                        text: "Drag windows onto the grid. Windows they land on move to the nearest free cells.";
                         font-size: 12px;
                         color: Theme.dim;
                     }

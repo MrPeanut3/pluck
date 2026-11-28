@@ -81,9 +81,11 @@ thread_local! {
     /// Edit mode: a window was dragged / Reset was pressed since edit mode began.
     static LAYOUT_MOVED: Cell<bool> = const { Cell::new(false) };
     static LAYOUT_RESET: Cell<bool> = const { Cell::new(false) };
-    /// Edit mode: where every window was when the one being dragged was grabbed. Pushes are
-    /// worked out from these each time, so pushed windows go back when the pointer moves off.
-    static GRAB_SNAPSHOT: RefCell<Vec<(&'static str, (f32, f32))>> = const { RefCell::new(Vec::new()) };
+    /// The cells each window sits in (column, row of its top-left).
+    static CELLS: RefCell<HashMap<&'static str, (i32, i32)>> = RefCell::new(HashMap::new());
+    /// Edit mode: the cells when the dragged window was grabbed. Pushes are worked out from
+    /// these each time, so pushed windows go back when the dragged one moves on.
+    static GRAB_SNAPSHOT: RefCell<HashMap<&'static str, (i32, i32)>> = RefCell::new(HashMap::new());
 }
 
 pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
@@ -330,7 +332,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Edit mode: snap a dragged window, and keep, drop or reset the new places.
+    // Edit mode: move a dragged window cell by cell, and keep, drop or reset the new places.
     {
         let weak = ui.as_weak();
         ui.on_snap(move |name, x, y| {
@@ -338,47 +340,24 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
                 return Pos { x, y };
             };
             LAYOUT_MOVED.set(true);
-            // The others start from where they were at the grab, then get pushed again.
-            GRAB_SNAPSHOT.with(|g| {
-                for (n, p) in g.borrow().iter() {
-                    if *n != name.as_str() {
-                        set_pos(&ui, n, *p);
-                    }
-                }
-            });
-            let (x, y) = snap(&ui, &name, x, y);
-            set_pos(&ui, &name, (x, y));
-            let names = shown_windows(&ui);
-            let mut rects: Vec<Rect> = names.iter().map(|n| rect(&ui, n)).collect();
-            if let Some(i) = names.iter().position(|n| *n == name.as_str()) {
-                push_apart(&mut rects, i, (ui.get_screen_w(), ui.get_screen_h()));
-                for (n, r) in names.iter().zip(&rects) {
-                    if *n != name.as_str() {
-                        set_pos(&ui, n, (r.0, r.1));
-                    }
-                }
-            }
-            mark_blocked(&ui);
+            let (x, y) = drag_to(&ui, &name, x, y);
             Pos { x, y }
         });
     }
     {
-        let weak = ui.as_weak();
         ui.on_drag_grab(move |_name| {
-            let Some(ui) = weak.upgrade() else { return };
-            GRAB_SNAPSHOT.with(|g| {
-                *g.borrow_mut() = WINDOWS.iter().map(|n| (*n, get_pos(&ui, n))).collect()
-            });
+            GRAB_SNAPSHOT.with(|g| *g.borrow_mut() = CELLS.with(|c| c.borrow().clone()));
         });
     }
     {
         let weak = ui.as_weak();
         ui.on_drag_drop(move |name| {
             let Some(ui) = weak.upgrade() else { return };
-            // Pushes that ran out of room (a screen edge) can leave windows crowded: the
-            // dropped window keeps its place and the rest find free spots.
             GRAB_SNAPSHOT.with(|g| g.borrow_mut().clear());
-            untangle(&ui, Some(&name));
+            let mut places = CELLS.with(|c| c.borrow().clone());
+            settle(&mut places, &shown_windows(&ui), sides(&ui), Some(&name));
+            CELLS.with(|c| *c.borrow_mut() = places);
+            apply_cells(&ui);
             mark_blocked(&ui);
         });
     }
@@ -387,15 +366,13 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         ui.on_layout_done(move || {
             let Some(ui) = weak.upgrade() else { return };
             if LAYOUT_MOVED.get() {
-                untangle(&ui, None);
-                let layout = WINDOWS
-                    .iter()
-                    .map(|n| {
-                        let (x, y) = get_pos(&ui, n);
-                        (n.to_string(), [x.round(), y.round()])
-                    })
-                    .collect();
-                save_layout(&ui, Some(layout));
+                let cells = CELLS.with(|c| {
+                    c.borrow()
+                        .iter()
+                        .map(|(n, (col, row))| (n.to_string(), [*col, *row]))
+                        .collect()
+                });
+                save_layout(&ui, Some(cells));
             } else if LAYOUT_RESET.get() {
                 save_layout(&ui, None);
             }
@@ -873,7 +850,7 @@ fn show_settings_menu(ui: &Popup) {
                 MenuRow {
                     kind: 2,
                     title: "Window positions".into(),
-                    value: if p.layout.is_some() {
+                    value: if p.cells.is_some() {
                         "Custom"
                     } else {
                         "Default"
@@ -1544,19 +1521,16 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
-// ---- Window layout ----
+// ---- Window layout: a grid of cells ----
 
 const GAP: f32 = 12.0;
-const MENU_W: f32 = 293.0;
-const VOLUME_W: f32 = 83.0;
-const MAIN_W: f32 = 680.0;
-const MAIN_H: f32 = 540.0;
-const BAR_H: f32 = 64.0;
-/// The tab with previous / next under the bar's middle, counted as part of the bar.
-const TAB_H: f32 = 42.0;
-/// Snap when this close (px) to another window's edge.
-const SNAP: f32 = 8.0;
+/// The grid windows snap to: columns and rows across the screen.
+const COLS: i32 = 12;
+const ROWS: i32 = 8;
 const WINDOWS: [&str; 6] = ["bar", "song", "queue", "volume", "main", "settings"];
+
+/// A window's place in the grid: column, row, columns wide, rows tall.
+type Cells = (i32, i32, i32, i32);
 
 /// The focused output's size, so the see-through window can cover it (niri; else 1920x1080).
 fn screen_size() -> (f32, f32) {
@@ -1589,24 +1563,168 @@ fn own_offset() -> Option<(f32, f32)> {
     Some((pos[0].as_f64()? as f32, pos[1].as_f64()? as f32))
 }
 
-fn window_size(ui: &Popup, name: &str) -> (f32, f32) {
+/// How many cells a window covers. The bar is as wide as the default row above it.
+fn span(sides: (bool, bool, bool), name: &str) -> (i32, i32) {
     match name {
-        "bar" => (ui.get_bar_w(), BAR_H + TAB_H),
-        "volume" => (VOLUME_W, MAIN_H),
-        "main" => (MAIN_W, MAIN_H),
-        _ => (MENU_W, MAIN_H),
+        "main" => (4, 4),
+        "volume" => (1, 4),
+        "bar" => (bar_cols(sides), 1),
+        _ => (2, 4),
     }
 }
 
-fn get_pos(ui: &Popup, name: &str) -> (f32, f32) {
-    match name {
-        "bar" => (ui.get_bar_x(), ui.get_bar_y()),
-        "song" => (ui.get_song_x(), ui.get_song_y()),
-        "queue" => (ui.get_queue_x(), ui.get_queue_y()),
-        "volume" => (ui.get_volume_x(), ui.get_volume_y()),
-        "main" => (ui.get_main_x(), ui.get_main_y()),
-        _ => (ui.get_settings_x(), ui.get_settings_y()),
+fn bar_cols((song, queue, volume): (bool, bool, bool)) -> i32 {
+    (4 + 2 * i32::from(song) + 2 * i32::from(queue) + i32::from(volume)).clamp(4, COLS)
+}
+
+fn sides(ui: &Popup) -> (bool, bool, bool) {
+    (
+        ui.get_show_song(),
+        ui.get_show_queue(),
+        ui.get_show_volume(),
+    )
+}
+
+/// The windows on screen right now (all of them that are on, in edit mode).
+fn shown_windows(ui: &Popup) -> Vec<&'static str> {
+    WINDOWS
+        .into_iter()
+        .filter(|n| match *n {
+            "song" => ui.get_show_song(),
+            "queue" => ui.get_show_queue(),
+            "volume" => ui.get_show_volume(),
+            "settings" => ui.get_settings_open() || ui.get_editing(),
+            _ => true,
+        })
+        .collect()
+}
+
+/// The default layout: the side windows and the main one in a row with the bar under it,
+/// centred in the grid (Settings right of the main window, or left of the row if no room).
+fn default_cells(sides: (bool, bool, bool)) -> Vec<(&'static str, (i32, i32))> {
+    let (song, queue, volume) = sides;
+    let row = bar_cols(sides);
+    let c0 = (COLS - row) / 2;
+    let r0 = (ROWS - 5) / 2;
+    let song_c = c0;
+    let queue_c = song_c + 2 * i32::from(song);
+    let volume_c = queue_c + 2 * i32::from(queue);
+    let main_c = volume_c + i32::from(volume);
+    let settings_c = if main_c + 4 + 2 <= COLS {
+        main_c + 4
+    } else {
+        (c0 - 2).max(0)
+    };
+    vec![
+        ("bar", (c0, r0 + 4)),
+        ("song", (song_c, r0)),
+        ("queue", (queue_c, r0)),
+        ("volume", (volume_c, r0)),
+        ("main", (main_c, r0)),
+        ("settings", (settings_c, r0)),
+    ]
+}
+
+fn overlaps(a: Cells, b: Cells) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+}
+
+/// The free place for a window of `span` closest to `want`, avoiding `taken`.
+fn nearest_free(want: (i32, i32), span: (i32, i32), taken: &[Cells]) -> Option<(i32, i32)> {
+    let mut best: Option<((i32, i32), i32)> = None;
+    for c in 0..=(COLS - span.0) {
+        for r in 0..=(ROWS - span.1) {
+            if taken.iter().any(|t| overlaps((c, r, span.0, span.1), *t)) {
+                continue;
+            }
+            let d = (c - want.0).pow(2) + (r - want.1).pow(2);
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some(((c, r), d));
+            }
+        }
     }
+    best.map(|(p, _)| p)
+}
+
+fn clamp_cell((c, r): (i32, i32), span: (i32, i32)) -> (i32, i32) {
+    (
+        c.clamp(0, (COLS - span.0).max(0)),
+        r.clamp(0, (ROWS - span.1).max(0)),
+    )
+}
+
+/// `moved` keeps its place; every window that overlaps one already placed moves to the
+/// nearest free cells (or stays, overlapping, if there's none).
+fn settle(
+    places: &mut HashMap<&'static str, (i32, i32)>,
+    names: &[&'static str],
+    sides: (bool, bool, bool),
+    moved: Option<&str>,
+) {
+    let mut order: Vec<&'static str> = Vec::new();
+    if let Some(m) = moved.and_then(|m| names.iter().find(|n| **n == m)) {
+        order.push(m);
+    }
+    for n in ["main", "bar", "song", "queue", "volume", "settings"] {
+        if names.contains(&n) && !order.contains(&n) {
+            order.push(n);
+        }
+    }
+    let cells = |places: &HashMap<&str, (i32, i32)>, n: &str| {
+        let (c, r) = places[n];
+        let (w, h) = span(sides, n);
+        (c, r, w, h)
+    };
+    // Windows that don't overlap anything placed before them stay; the rest move.
+    let mut placed: Vec<Cells> = Vec::new();
+    let mut crowded = Vec::new();
+    for n in &order {
+        let me = cells(places, n);
+        if placed.iter().any(|p| overlaps(me, *p)) {
+            crowded.push(*n);
+        } else {
+            placed.push(me);
+        }
+    }
+    for n in crowded {
+        let me = cells(places, n);
+        if let Some(spot) = nearest_free((me.0, me.1), (me.2, me.3), &placed) {
+            places.insert(n, spot);
+        }
+        placed.push(cells(places, n));
+    }
+}
+
+/// Window positions and sizes on screen, from the cells.
+fn apply_cells(ui: &Popup) {
+    let (sw, sh) = (ui.get_screen_w(), ui.get_screen_h());
+    let (cw, ch) = (sw / COLS as f32, sh / ROWS as f32);
+    let sides = sides(ui);
+    let size = |n: &str| {
+        let (w, h) = span(sides, n);
+        (w as f32 * cw - GAP, h as f32 * ch - GAP)
+    };
+    let (w, h) = size("main");
+    ui.set_main_w(w);
+    ui.set_main_h(h);
+    let (w, h) = size("song");
+    ui.set_menu_w(w);
+    ui.set_menu_h(h);
+    let (w, h) = size("volume");
+    ui.set_volume_w(w);
+    ui.set_volume_h(h);
+    ui.set_bar_w(size("bar").0);
+    ui.set_grid_cols(COLS);
+    ui.set_grid_rows(ROWS);
+    CELLS.with(|c| {
+        for (name, (col, row)) in c.borrow().iter() {
+            set_pos(
+                ui,
+                name,
+                (*col as f32 * cw + GAP / 2.0, *row as f32 * ch + GAP / 2.0),
+            );
+        }
+    });
 }
 
 fn set_pos(ui: &Popup, name: &str, (x, y): (f32, f32)) {
@@ -1638,218 +1756,88 @@ fn set_pos(ui: &Popup, name: &str, (x, y): (f32, f32)) {
     }
 }
 
-/// The windows on screen right now (all of them that are on, in edit mode).
-fn shown_windows(ui: &Popup) -> Vec<&'static str> {
-    WINDOWS
-        .into_iter()
-        .filter(|n| match *n {
-            "song" => ui.get_show_song(),
-            "queue" => ui.get_show_queue(),
-            "volume" => ui.get_show_volume(),
-            "settings" => ui.get_settings_open() || ui.get_editing(),
-            _ => true,
-        })
-        .collect()
-}
-
-/// The default layout: the side windows and the main one in a row with the bar under them,
-/// centred on the screen (Settings, when shown, right of the main window).
-fn default_layout(
-    (sw, sh): (f32, f32),
-    (song, queue, volume): (bool, bool, bool),
-    settings: bool,
-) -> Vec<(&'static str, (f32, f32))> {
-    let span = |on: bool, w: f32| if on { w + GAP } else { 0.0 };
-    let row_w = span(song, MENU_W) + span(queue, MENU_W) + span(volume, VOLUME_W) + MAIN_W;
-    let group_w = row_w + if settings { GAP + MENU_W } else { 0.0 };
-    let gx = ((sw - group_w) / 2.0).max(0.0).round();
-    let gy = ((sh - (MAIN_H + GAP + BAR_H + TAB_H)) / 2.0)
-        .max(0.0)
-        .round();
-    let song_x = gx;
-    let queue_x = song_x + span(song, MENU_W);
-    let volume_x = queue_x + span(queue, MENU_W);
-    let main_x = volume_x + span(volume, VOLUME_W);
-    vec![
-        ("bar", (gx, gy + MAIN_H + GAP)),
-        ("song", (song_x, gy)),
-        ("queue", (queue_x, gy)),
-        ("volume", (volume_x, gy)),
-        ("main", (main_x, gy)),
-        ("settings", (main_x + MAIN_W + GAP, gy)),
-    ]
-}
-
-/// Puts every window where the saved layout says (or the default layout, for windows it
-/// doesn't place), kept on screen.
-fn place_windows(ui: &Popup, saved: Option<&BTreeMap<String, [f32; 2]>>) {
-    let screen = (ui.get_screen_w(), ui.get_screen_h());
-    let sides = (
-        ui.get_show_song(),
-        ui.get_show_queue(),
-        ui.get_show_volume(),
-    );
-    let span = |on: bool, w: f32| if on { w + GAP } else { 0.0 };
-    ui.set_bar_w(span(sides.0, MENU_W) + span(sides.1, MENU_W) + span(sides.2, VOLUME_W) + MAIN_W);
-    let settings = ui.get_settings_open() || ui.get_editing();
-    for (name, default) in default_layout(screen, sides, settings) {
-        let (x, y) = saved
+/// Puts every window in the cells the saved layout gives it (or the default ones), then
+/// moves any that overlap.
+fn place_windows(ui: &Popup, saved: Option<&BTreeMap<String, [i32; 2]>>) {
+    let sides = sides(ui);
+    let mut places: HashMap<&'static str, (i32, i32)> = HashMap::new();
+    for (name, default) in default_cells(sides) {
+        let want = saved
             .and_then(|l| l.get(name))
             .map(|p| (p[0], p[1]))
             .unwrap_or(default);
-        let (w, h) = window_size(ui, name);
-        set_pos(
-            ui,
-            name,
-            (
-                x.clamp(0.0, (screen.0 - w).max(0.0)),
-                y.clamp(0.0, (screen.1 - h).max(0.0)),
-            ),
-        );
+        places.insert(name, clamp_cell(want, span(sides, name)));
     }
-    untangle(ui, None);
+    settle(&mut places, &shown_windows(ui), sides, None);
+    CELLS.with(|c| *c.borrow_mut() = places);
+    apply_cells(ui);
     mark_blocked(ui);
 }
 
-type Rect = (f32, f32, f32, f32);
-
-fn rect(ui: &Popup, name: &str) -> Rect {
-    let (x, y) = get_pos(ui, name);
-    let (w, h) = window_size(ui, name);
-    (x, y, w, h)
+fn apply_layout(ui: &Popup) {
+    let saved = PREFS.with(|p| p.borrow().cells.clone());
+    place_windows(ui, saved.as_ref());
 }
 
-/// The other windows on screen, as rectangles.
-fn other_rects(ui: &Popup, name: &str) -> Vec<Rect> {
-    shown_windows(ui)
-        .into_iter()
-        .filter(|n| *n != name)
-        .map(|n| rect(ui, n))
-        .collect()
-}
-
-/// Two windows overlap, or sit closer than one gap.
-fn too_close(a: Rect, b: Rect) -> bool {
-    let g = GAP - 0.5;
-    a.0 < b.0 + b.2 + g && b.0 < a.0 + a.2 + g && a.1 < b.1 + b.3 + g && b.1 < a.1 + a.3 + g
-}
-
-/// Where a window of `size` near `at` can go without crowding `others`: `at` itself if it's
-/// free, else the closest spot one gap beside, above or below one of them, on screen.
-fn free_spot(
-    at: (f32, f32),
-    size: (f32, f32),
-    others: &[Rect],
-    screen: (f32, f32),
-) -> Option<(f32, f32)> {
-    let (w, h) = size;
-    let fits = |(x, y): (f32, f32)| {
-        x >= 0.0
-            && y >= 0.0
-            && x + w <= screen.0
-            && y + h <= screen.1
-            && others.iter().all(|o| !too_close((x, y, w, h), *o))
-    };
-    if fits(at) {
-        return Some(at);
-    }
-    let (x, y) = at;
-    others
-        .iter()
-        .flat_map(|&(ox, oy, ow, oh)| {
-            let right = ox + ow + GAP;
-            let left = ox - GAP - w;
-            let below = oy + oh + GAP;
-            let above = oy - GAP - h;
-            [
-                (right, y),
-                (left, y),
-                (x, below),
-                (x, above),
-                (right, oy),
-                (left, oy),
-                (ox, below),
-                (ox, above),
-            ]
-        })
-        .filter(|p| fits(*p))
-        .min_by(|a, b| {
-            let d = |p: &(f32, f32)| (p.0 - x).powi(2) + (p.1 - y).powi(2);
-            d(a).total_cmp(&d(b))
-        })
-}
-
-/// Moves crowded windows to free spots: `first` (else the main window), then the bar, stay;
-/// the others move.
-fn untangle(ui: &Popup, first: Option<&str>) {
-    let shown = shown_windows(ui);
-    let mut order = vec!["main", "bar", "song", "queue", "volume", "settings"];
-    if let Some(i) = first.and_then(|f| order.iter().position(|n| *n == f)) {
-        let f = order.remove(i);
-        order.insert(0, f);
-    }
-    let screen = (ui.get_screen_w(), ui.get_screen_h());
-    let mut placed: Vec<Rect> = Vec::new();
-    for name in order.into_iter().filter(|n| shown.contains(n)) {
-        let r = rect(ui, name);
-        if let Some(spot) = free_spot((r.0, r.1), (r.2, r.3), &placed, screen) {
-            set_pos(ui, name, spot);
+fn save_layout(ui: &Popup, cells: Option<BTreeMap<String, [i32; 2]>>) {
+    PREFS.with(|p| {
+        let mut p = p.borrow_mut();
+        p.cells = cells;
+        if let Err(e) = p.save() {
+            ui.set_status(e.into());
         }
-        placed.push(rect(ui, name));
-    }
+    });
 }
 
-/// Pushes windows out of the way of `rects[first]` (which stays put), and the ones those hit
-/// in turn: each moves the shortest way (right, left, down or up) to one gap from the window
-/// that hit it, staying on screen when it can.
-fn push_apart(rects: &mut [Rect], first: usize, screen: (f32, f32)) {
-    let mut settled = vec![false; rects.len()];
-    settled[first] = true;
-    let mut queue = std::collections::VecDeque::from([first]);
-    while let Some(a) = queue.pop_front() {
-        let ra = rects[a];
-        for b in 0..rects.len() {
-            if settled[b] || !too_close(ra, rects[b]) {
-                continue;
-            }
-            let rb = rects[b];
-            let options = [
-                (ra.0 + ra.2 + GAP, rb.1),
-                (ra.0 - GAP - rb.2, rb.1),
-                (rb.0, ra.1 + ra.3 + GAP),
-                (rb.0, ra.1 - GAP - rb.3),
-            ];
-            let on_screen = |p: &&(f32, f32)| {
-                p.0 >= 0.0 && p.1 >= 0.0 && p.0 + rb.2 <= screen.0 && p.1 + rb.3 <= screen.1
-            };
-            let dist = |p: &&(f32, f32)| (p.0 - rb.0).abs() + (p.1 - rb.1).abs();
-            let best = options
-                .iter()
-                .filter(on_screen)
-                .min_by(|x, y| dist(x).total_cmp(&dist(y)))
-                .or_else(|| options.iter().min_by(|x, y| dist(x).total_cmp(&dist(y))))
-                .copied()
-                .unwrap_or((rb.0, rb.1));
-            rects[b] = (
-                best.0.clamp(0.0, (screen.0 - rb.2).max(0.0)),
-                best.1.clamp(0.0, (screen.1 - rb.3).max(0.0)),
-                rb.2,
-                rb.3,
-            );
-            settled[b] = true;
-            queue.push_back(b);
-        }
+/// Edit mode: a window dragged so its top-left is at (x, y) px goes to the nearest cell;
+/// the windows it lands on move to the nearest free cells (worked out from where they were
+/// at the grab, so they go back when it moves on). Returns its new top-left.
+fn drag_to(ui: &Popup, name: &str, x: f32, y: f32) -> (f32, f32) {
+    let (cw, ch) = (
+        ui.get_screen_w() / COLS as f32,
+        ui.get_screen_h() / ROWS as f32,
+    );
+    let sides = sides(ui);
+    let want = (
+        ((x - GAP / 2.0) / cw).round() as i32,
+        ((y - GAP / 2.0) / ch).round() as i32,
+    );
+    let cell = clamp_cell(want, span(sides, name));
+    let mut places: HashMap<&'static str, (i32, i32)> = GRAB_SNAPSHOT.with(|g| g.borrow().clone());
+    if places.is_empty() {
+        places = CELLS.with(|c| c.borrow().clone());
     }
+    if let Some(key) = WINDOWS.iter().find(|n| **n == name) {
+        places.insert(key, cell);
+    }
+    settle(&mut places, &shown_windows(ui), sides, Some(name));
+    CELLS.with(|c| *c.borrow_mut() = places);
+    apply_cells(ui);
+    mark_blocked(ui);
+    (
+        cell.0 as f32 * cw + GAP / 2.0,
+        cell.1 as f32 * ch + GAP / 2.0,
+    )
 }
 
-/// Edit mode: outline the windows that sit too close to another one.
+/// Edit mode: outline the windows that still overlap another one.
 fn mark_blocked(ui: &Popup) {
+    let sides = sides(ui);
     let shown = shown_windows(ui);
+    let all: Vec<(&str, Cells)> = CELLS.with(|c| {
+        let c = c.borrow();
+        shown
+            .iter()
+            .filter_map(|n| {
+                let (col, row) = *c.get(n)?;
+                let (w, h) = span(sides, n);
+                Some((*n, (col, row, w, h)))
+            })
+            .collect()
+    });
     let blocked = |name: &str| {
-        shown.contains(&name) && {
-            let r = rect(ui, name);
-            other_rects(ui, name).into_iter().any(|o| too_close(r, o))
-        }
+        all.iter()
+            .any(|(n, a)| *n == name && all.iter().any(|(m, b)| m != n && overlaps(*a, *b)))
     };
     ui.set_bar_blocked(blocked("bar"));
     ui.set_song_blocked(blocked("song"));
@@ -1859,137 +1847,67 @@ fn mark_blocked(ui: &Popup) {
     ui.set_settings_blocked(blocked("settings"));
 }
 
-fn apply_layout(ui: &Popup) {
-    let saved = PREFS.with(|p| p.borrow().layout.clone());
-    place_windows(ui, saved.as_ref());
-}
-
-fn save_layout(ui: &Popup, layout: Option<BTreeMap<String, [f32; 2]>>) {
-    PREFS.with(|p| {
-        let mut p = p.borrow_mut();
-        p.layout = layout;
-        if let Err(e) = p.save() {
-            ui.set_status(e.into());
-        }
-    });
-}
-
-/// Where a window dragged to (x, y) lands: on another window's edge (lined up with it, or
-/// one gap away) or the screen's centre line when close, otherwise on the 4px grid; kept
-/// on screen.
-fn snap(ui: &Popup, name: &str, x: f32, y: f32) -> (f32, f32) {
-    let (sw, sh) = (ui.get_screen_w(), ui.get_screen_h());
-    let (w, h) = window_size(ui, name);
-    let others: Vec<(f32, f32, f32, f32)> = shown_windows(ui)
-        .into_iter()
-        .filter(|n| *n != name)
-        .map(|n| {
-            let (ox, oy) = get_pos(ui, n);
-            let (ow, oh) = window_size(ui, n);
-            (ox, oy, ow, oh)
-        })
-        .collect();
-    let xs = others
-        .iter()
-        .flat_map(|&(ox, _, ow, _)| [ox, ox + ow - w, ox + ow + GAP, ox - GAP - w])
-        .chain([(sw - w) / 2.0]);
-    let ys = others
-        .iter()
-        .flat_map(|&(_, oy, _, oh)| [oy, oy + oh - h, oy + oh + GAP, oy - GAP - h])
-        .chain([(sh - h) / 2.0]);
-    (
-        snap_to(x, xs).clamp(0.0, (sw - w).max(0.0)),
-        snap_to(y, ys).clamp(0.0, (sh - h).max(0.0)),
-    )
-}
-
-fn snap_to(v: f32, candidates: impl Iterator<Item = f32>) -> f32 {
-    candidates
-        .map(|c| ((c - v).abs(), c))
-        .filter(|(d, _)| *d <= SNAP)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, c)| c.round())
-        .unwrap_or((v / 4.0).round() * 4.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn snaps_to_a_close_edge_else_the_grid() {
-        assert_eq!(snap_to(103.0, [100.0, 300.0].into_iter()), 100.0);
-        assert_eq!(snap_to(150.0, [100.0, 300.0].into_iter()), 152.0);
-        assert_eq!(snap_to(309.0, [100.0, 300.0].into_iter()), 308.0);
+    const ALL: (bool, bool, bool) = (true, true, true);
+
+    fn cells_of(places: &HashMap<&'static str, (i32, i32)>, n: &str) -> Cells {
+        let (c, r) = places[n];
+        let (w, h) = span(ALL, n);
+        (c, r, w, h)
     }
 
     #[test]
-    fn a_crowded_window_moves_one_gap_away() {
-        let main = (100.0, 100.0, MAIN_W, MAIN_H);
-        let screen = (1920.0, 1080.0);
-        // Free: stays.
-        assert_eq!(
-            free_spot((900.0, 100.0), (MENU_W, MAIN_H), &[main], screen),
-            Some((900.0, 100.0))
-        );
-        // On top of main: goes to its right, one gap away.
-        assert_eq!(
-            free_spot((700.0, 100.0), (MENU_W, MAIN_H), &[main], screen),
-            Some((100.0 + MAIN_W + GAP, 100.0))
-        );
-        assert!(!too_close(
-            (0.0, 0.0, 10.0, 10.0),
-            (10.0 + GAP, 0.0, 10.0, 10.0)
-        ));
-        assert!(too_close(
-            (0.0, 0.0, 10.0, 10.0),
-            (10.0 + GAP - 2.0, 0.0, 10.0, 10.0)
-        ));
+    fn default_layout_is_a_centred_row_with_the_bar_under_it() {
+        let d: HashMap<_, _> = default_cells(ALL).into_iter().collect();
+        // Song 2 + Queue 2 + Volume 1 + Main 4 = 9 columns, centred in 12.
+        assert_eq!(bar_cols(ALL), 9);
+        assert_eq!(d["song"], (1, 1));
+        assert_eq!(d["queue"], (3, 1));
+        assert_eq!(d["volume"], (5, 1));
+        assert_eq!(d["main"], (6, 1));
+        assert_eq!(d["bar"], (1, 5));
+        assert_eq!(d["settings"], (10, 1));
+        let names: Vec<_> = WINDOWS.to_vec();
+        for a in &names {
+            for b in &names {
+                if a != b {
+                    assert!(
+                        !overlaps(cells_of(&d, a), cells_of(&d, b)),
+                        "{a} overlaps {b}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
-    fn dragging_into_a_window_pushes_it_and_the_next_one() {
-        let screen = (1920.0, 1080.0);
-        // Dragged window (0) moved onto A (1); A sits left of B (2).
-        let mut r = vec![
-            (300.0, 100.0, 100.0, 100.0),
-            (350.0, 100.0, 100.0, 100.0),
-            (462.0, 100.0, 100.0, 100.0),
-        ];
-        push_apart(&mut r, 0, screen);
-        assert_eq!(r[0], (300.0, 100.0, 100.0, 100.0), "the dragged one stays");
-        assert_eq!(
-            r[1].0,
-            300.0 + 100.0 + GAP,
-            "A is pushed right, one gap away"
-        );
-        assert_eq!(r[2].0, r[1].0 + 100.0 + GAP, "B is pushed on by A");
-        assert!(!too_close(r[1], r[2]));
+    fn a_window_dropped_on_another_pushes_it_to_free_cells() {
+        let mut places: HashMap<&'static str, (i32, i32)> =
+            default_cells(ALL).into_iter().collect();
+        // Drop Song onto Main's cells.
+        places.insert("song", (6, 1));
+        let names = ["bar", "song", "queue", "volume", "main"];
+        settle(&mut places, &names, ALL, Some("song"));
+        assert_eq!(places["song"], (6, 1), "the dropped window stays");
+        for a in names {
+            for b in names {
+                if a != b {
+                    assert!(
+                        !overlaps(cells_of(&places, a), cells_of(&places, b)),
+                        "{a} overlaps {b}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_push_stays_on_screen() {
-        // A sits at the right edge; pushing it right would leave the screen, so it goes another way.
-        let mut r = vec![(1700.0, 100.0, 100.0, 100.0), (1800.0, 100.0, 100.0, 100.0)];
-        push_apart(&mut r, 0, (1920.0, 1080.0));
-        assert!(r[1].0 + r[1].2 <= 1920.0);
-        assert!(!too_close(r[0], r[1]));
-    }
-
-    #[test]
-    fn default_layout_is_centred_and_tiled() {
-        let l: HashMap<_, _> = default_layout((1920.0, 1080.0), (true, true, true), false)
-            .into_iter()
-            .collect();
-        let row_w = MENU_W * 2.0 + VOLUME_W + MAIN_W + GAP * 3.0;
-        assert_eq!(l["song"].0, ((1920.0 - row_w) / 2.0f32).round());
-        assert_eq!(l["queue"].0, l["song"].0 + MENU_W + GAP);
-        assert_eq!(l["main"].0 + MAIN_W, l["song"].0 + row_w);
-        assert_eq!(l["bar"], (l["song"].0, l["song"].1 + MAIN_H + GAP));
-        // Without side windows the main window sits over the bar's start.
-        let l: HashMap<_, _> = default_layout((1920.0, 1080.0), (false, false, false), false)
-            .into_iter()
-            .collect();
-        assert_eq!(l["main"].0, l["bar"].0);
+    fn nearest_free_finds_the_closest_gap() {
+        let taken = [(0, 0, 4, 4)];
+        assert_eq!(nearest_free((2, 0), (2, 4), &taken), Some((4, 0)));
+        assert_eq!(nearest_free((0, 0), (12, 8), &taken), None);
     }
 }
