@@ -81,6 +81,8 @@ thread_local! {
     /// Edit mode: a window was dragged / Reset was pressed since edit mode began.
     static LAYOUT_MOVED: Cell<bool> = const { Cell::new(false) };
     static LAYOUT_RESET: Cell<bool> = const { Cell::new(false) };
+    /// Edit mode: where the window being dragged was when it was grabbed.
+    static GRAB_START: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
 }
 
 pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
@@ -336,7 +338,30 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             };
             LAYOUT_MOVED.set(true);
             let (x, y) = snap(&ui, &name, x, y);
+            set_pos(&ui, &name, (x, y));
+            mark_blocked(&ui);
             Pos { x, y }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_drag_grab(move |name| {
+            let Some(ui) = weak.upgrade() else { return };
+            GRAB_START.set(get_pos(&ui, &name));
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_drag_drop(move |name| {
+            let Some(ui) = weak.upgrade() else { return };
+            // Dropped too close to another window: the nearest free spot, else back.
+            let others = other_rects(&ui, &name);
+            let here = get_pos(&ui, &name);
+            let size = window_size(&ui, &name);
+            let screen = (ui.get_screen_w(), ui.get_screen_h());
+            let spot = free_spot(here, size, &others, screen).unwrap_or(GRAB_START.get());
+            set_pos(&ui, &name, spot);
+            mark_blocked(&ui);
         });
     }
     {
@@ -344,6 +369,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         ui.on_layout_done(move || {
             let Some(ui) = weak.upgrade() else { return };
             if LAYOUT_MOVED.get() {
+                untangle(&ui);
                 let layout = WINDOWS
                     .iter()
                     .map(|n| {
@@ -1659,6 +1685,108 @@ fn place_windows(ui: &Popup, saved: Option<&BTreeMap<String, [f32; 2]>>) {
             ),
         );
     }
+    untangle(ui);
+    mark_blocked(ui);
+}
+
+type Rect = (f32, f32, f32, f32);
+
+fn rect(ui: &Popup, name: &str) -> Rect {
+    let (x, y) = get_pos(ui, name);
+    let (w, h) = window_size(ui, name);
+    (x, y, w, h)
+}
+
+/// The other windows on screen, as rectangles.
+fn other_rects(ui: &Popup, name: &str) -> Vec<Rect> {
+    shown_windows(ui)
+        .into_iter()
+        .filter(|n| *n != name)
+        .map(|n| rect(ui, n))
+        .collect()
+}
+
+/// Two windows overlap, or sit closer than one gap.
+fn too_close(a: Rect, b: Rect) -> bool {
+    let g = GAP - 0.5;
+    a.0 < b.0 + b.2 + g && b.0 < a.0 + a.2 + g && a.1 < b.1 + b.3 + g && b.1 < a.1 + a.3 + g
+}
+
+/// Where a window of `size` near `at` can go without crowding `others`: `at` itself if it's
+/// free, else the closest spot one gap beside, above or below one of them, on screen.
+fn free_spot(
+    at: (f32, f32),
+    size: (f32, f32),
+    others: &[Rect],
+    screen: (f32, f32),
+) -> Option<(f32, f32)> {
+    let (w, h) = size;
+    let fits = |(x, y): (f32, f32)| {
+        x >= 0.0
+            && y >= 0.0
+            && x + w <= screen.0
+            && y + h <= screen.1
+            && others.iter().all(|o| !too_close((x, y, w, h), *o))
+    };
+    if fits(at) {
+        return Some(at);
+    }
+    let (x, y) = at;
+    others
+        .iter()
+        .flat_map(|&(ox, oy, ow, oh)| {
+            let right = ox + ow + GAP;
+            let left = ox - GAP - w;
+            let below = oy + oh + GAP;
+            let above = oy - GAP - h;
+            [
+                (right, y),
+                (left, y),
+                (x, below),
+                (x, above),
+                (right, oy),
+                (left, oy),
+                (ox, below),
+                (ox, above),
+            ]
+        })
+        .filter(|p| fits(*p))
+        .min_by(|a, b| {
+            let d = |p: &(f32, f32)| (p.0 - x).powi(2) + (p.1 - y).powi(2);
+            d(a).total_cmp(&d(b))
+        })
+}
+
+/// Moves crowded windows to free spots: the main window and the bar stay, the others move.
+fn untangle(ui: &Popup) {
+    let shown = shown_windows(ui);
+    let order = ["main", "bar", "song", "queue", "volume", "settings"];
+    let screen = (ui.get_screen_w(), ui.get_screen_h());
+    let mut placed: Vec<Rect> = Vec::new();
+    for name in order.into_iter().filter(|n| shown.contains(n)) {
+        let r = rect(ui, name);
+        if let Some(spot) = free_spot((r.0, r.1), (r.2, r.3), &placed, screen) {
+            set_pos(ui, name, spot);
+        }
+        placed.push(rect(ui, name));
+    }
+}
+
+/// Edit mode: outline the windows that sit too close to another one.
+fn mark_blocked(ui: &Popup) {
+    let shown = shown_windows(ui);
+    let blocked = |name: &str| {
+        shown.contains(&name) && {
+            let r = rect(ui, name);
+            other_rects(ui, name).into_iter().any(|o| too_close(r, o))
+        }
+    };
+    ui.set_bar_blocked(blocked("bar"));
+    ui.set_song_blocked(blocked("song"));
+    ui.set_queue_blocked(blocked("queue"));
+    ui.set_volume_blocked(blocked("volume"));
+    ui.set_main_blocked(blocked("main"));
+    ui.set_settings_blocked(blocked("settings"));
 }
 
 fn apply_layout(ui: &Popup) {
@@ -1723,6 +1851,30 @@ mod tests {
         assert_eq!(snap_to(103.0, [100.0, 300.0].into_iter()), 100.0);
         assert_eq!(snap_to(150.0, [100.0, 300.0].into_iter()), 152.0);
         assert_eq!(snap_to(309.0, [100.0, 300.0].into_iter()), 308.0);
+    }
+
+    #[test]
+    fn a_crowded_window_moves_one_gap_away() {
+        let main = (100.0, 100.0, MAIN_W, MAIN_H);
+        let screen = (1920.0, 1080.0);
+        // Free: stays.
+        assert_eq!(
+            free_spot((900.0, 100.0), (MENU_W, MAIN_H), &[main], screen),
+            Some((900.0, 100.0))
+        );
+        // On top of main: goes to its right, one gap away.
+        assert_eq!(
+            free_spot((700.0, 100.0), (MENU_W, MAIN_H), &[main], screen),
+            Some((100.0 + MAIN_W + GAP, 100.0))
+        );
+        assert!(!too_close(
+            (0.0, 0.0, 10.0, 10.0),
+            (10.0 + GAP, 0.0, 10.0, 10.0)
+        ));
+        assert!(too_close(
+            (0.0, 0.0, 10.0, 10.0),
+            (10.0 + GAP - 2.0, 0.0, 10.0, 10.0)
+        ));
     }
 
     #[test]

@@ -59,6 +59,8 @@ global Theme {
     out property <color> primary-fg: #171717;
     // --chart-2: the accent until a cover gives one.
     out property <color> brand: #3a81f6;
+    // --destructive: a window dropped here would overlap another.
+    out property <color> destructive: #ff6467;
     // --radius (1rem) and the smaller steps shadcn derives from it.
     out property <length> radius: 16px;
     out property <length> radius-md: 14px;
@@ -549,12 +551,16 @@ component Empty inherits VerticalLayout {
 component EditCover inherits Rectangle {
     in property <string> label;
     in property <color> accent;
+    // Too close to another window: dropping it here moves it to the nearest free spot.
+    in property <bool> blocked;
+    callback grab();
     // The pointer moved this far since the window was grabbed (the window follows).
     callback drag-by(length, length);
+    callback drop();
     background: Theme.bg.with-alpha(0.88);
     border-radius: Theme.radius;
     border-width: 2px;
-    border-color: ta.pressed ? root.accent : ta.has-hover ? Theme.dim : Theme.ring;
+    border-color: root.blocked ? Theme.destructive : ta.pressed ? root.accent : ta.has-hover ? Theme.dim : Theme.ring;
     animate border-color { duration: 120ms; }
     VerticalLayout {
         alignment: center;
@@ -569,15 +575,24 @@ component EditCover inherits Rectangle {
             overflow: elide;
         }
         if root.width > 120px: Text {
-            text: "Drag to move";
+            text: root.blocked ? "Overlaps: moves to a free spot" : "Drag to move";
             font-size: 12px;
-            color: Theme.dim;
+            color: root.blocked ? Theme.destructive : Theme.dim;
             horizontal-alignment: center;
             overflow: elide;
         }
     }
     ta := TouchArea {
         mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left) {
+                if (e.kind == PointerEventKind.down) {
+                    root.grab();
+                } else if (e.kind == PointerEventKind.up) {
+                    root.drop();
+                }
+            }
+        }
         moved => {
             if (self.pressed) {
                 root.drag-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
@@ -645,6 +660,13 @@ export component Popup inherits Window {
     in-out property <length> settings-y;
     // Edit mode (Settings > Window positions): every window can be dragged.
     in-out property <bool> editing;
+    // Edit mode: windows too close to another one (set by Pluck while dragging).
+    in property <bool> bar-blocked;
+    in property <bool> song-blocked;
+    in property <bool> queue-blocked;
+    in property <bool> volume-blocked;
+    in property <bool> main-blocked;
+    in property <bool> settings-blocked;
 
     in property <[Row]> rows;
     in-out property <int> selected: 0;
@@ -699,7 +721,9 @@ export component Popup inherits Window {
     callback set-volume(int);
     callback dismiss();
     // Edit mode: where a window dragged to (x, y) lands after snapping to edges and the grid.
-    pure callback snap(string, length, length) -> Pos;
+    callback snap(string, length, length) -> Pos;
+    callback drag-grab(string);
+    callback drag-drop(string);
     callback layout-done();
     callback layout-cancel();
     callback layout-reset();
@@ -1084,7 +1108,10 @@ export component Popup inherits Window {
             if root.editing: EditCover {
                 label: "Song";
                 accent: root.accent;
+                blocked: root.song-blocked;
+                grab => { root.drag-grab("song"); }
                 drag-by(dx, dy) => { root.drag("song", dx, dy); }
+                drop => { root.drag-drop("song"); }
             }
         }
 
@@ -1141,7 +1168,10 @@ export component Popup inherits Window {
             if root.editing: EditCover {
                 label: "Queue";
                 accent: root.accent;
+                blocked: root.queue-blocked;
+                grab => { root.drag-grab("queue"); }
                 drag-by(dx, dy) => { root.drag("queue", dx, dy); }
+                drop => { root.drag-drop("queue"); }
             }
         }
 
@@ -1222,7 +1252,10 @@ export component Popup inherits Window {
             if root.editing: EditCover {
                 label: "Volume";
                 accent: root.accent;
+                blocked: root.volume-blocked;
+                grab => { root.drag-grab("volume"); }
                 drag-by(dx, dy) => { root.drag("volume", dx, dy); }
+                drop => { root.drag-drop("volume"); }
             }
         }
 
@@ -1449,7 +1482,10 @@ export component Popup inherits Window {
             if root.editing: EditCover {
                 label: "Search and list";
                 accent: root.accent;
+                blocked: root.main-blocked;
+                grab => { root.drag-grab("main"); }
                 drag-by(dx, dy) => { root.drag("main", dx, dy); }
+                drop => { root.drag-drop("main"); }
             }
         }
 
@@ -1494,7 +1530,10 @@ export component Popup inherits Window {
             if root.editing: EditCover {
                 label: "Settings";
                 accent: root.accent;
+                blocked: root.settings-blocked;
+                grab => { root.drag-grab("settings"); }
                 drag-by(dx, dy) => { root.drag("settings", dx, dy); }
+                drop => { root.drag-drop("settings"); }
             }
         }
 
@@ -1604,7 +1643,10 @@ export component Popup inherits Window {
             if root.editing: EditCover {
                 label: "Bar";
                 accent: root.accent;
+                blocked: root.bar-blocked;
+                grab => { root.drag-grab("bar"); }
                 drag-by(dx, dy) => { root.drag("bar", dx, dy); }
+                drop => { root.drag-drop("bar"); }
             }
         }
 
@@ -1628,7 +1670,7 @@ export component Popup inherits Window {
                         color: Theme.text;
                     }
                     Text {
-                        text: "Drag windows anywhere. They snap to each other's edges.";
+                        text: "Drag windows anywhere. They snap to edges and can't overlap.";
                         font-size: 12px;
                         color: Theme.dim;
                     }
