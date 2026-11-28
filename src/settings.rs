@@ -1,4 +1,4 @@
-//! Pluck's own settings (the Settings box), kept in ~/.config/pluck/settings.json.
+//! Pluck's own settings (the Settings window), kept in ~/.config/pluck/settings.json.
 //! config.toml stays the hand-written file for the Spotify app; this one Pluck writes itself.
 
 use crate::config::config_dir;
@@ -15,6 +15,12 @@ pub struct Settings {
     pub last_source: i32,
     /// Volume change per key press or scroll step, in percent.
     pub volume_step: i32,
+    /// The keybind opens every window at once instead of only the bar.
+    pub open_expanded: bool,
+    /// Side windows shown left of the main window.
+    pub song_window: bool,
+    pub queue_window: bool,
+    pub volume_window: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +30,10 @@ impl Default for Settings {
             open_on: "recent".into(),
             last_source: 0,
             volume_step: 5,
+            open_expanded: false,
+            song_window: true,
+            queue_window: true,
+            volume_window: true,
         }
     }
 }
@@ -77,6 +87,10 @@ impl Settings {
                 .into()
             }
             "volume_step" => self.volume_step = if self.volume_step == 5 { 10 } else { 5 },
+            "open_expanded" => self.open_expanded = !self.open_expanded,
+            "song_window" => self.song_window = !self.song_window,
+            "queue_window" => self.queue_window = !self.queue_window,
+            "volume_window" => self.volume_window = !self.volume_window,
             _ => {}
         }
     }
@@ -120,5 +134,18 @@ mod tests {
         assert!(s.close_after_pick);
         assert_eq!(s.volume_step, 10);
         assert_eq!(s.start_source(), 0);
+        assert!(!s.open_expanded);
+        assert!(s.song_window && s.queue_window && s.volume_window);
+    }
+
+    #[test]
+    fn window_settings_toggle() {
+        let mut s = Settings::default();
+        s.step("queue_window");
+        s.step("open_expanded");
+        assert!(!s.queue_window);
+        assert!(s.open_expanded);
+        s.step("queue_window");
+        assert!(s.queue_window);
     }
 }

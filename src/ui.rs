@@ -22,13 +22,15 @@ const FIRST_SCREEN: usize = 14;
 static LIST_GEN: AtomicU64 = AtomicU64::new(0);
 /// Bumped on every volume key, so only the last one is sent.
 static VOL_GEN: AtomicU64 = AtomicU64::new(0);
-/// Bumped every time the menu changes, so late results for an old menu are dropped.
-static MENU_GEN: AtomicU64 = AtomicU64::new(0);
+/// Bumped every time a side window's rows change, so late results for old rows are dropped.
+static SONG_GEN: AtomicU64 = AtomicU64::new(0);
+static QUEUE_GEN: AtomicU64 = AtomicU64::new(0);
+static SETTINGS_GEN: AtomicU64 = AtomicU64::new(0);
 static ART_CACHE: OnceLock<Mutex<HashMap<String, Pixels>>> = OnceLock::new();
-/// The Spotify client, for code that runs without one at hand (new songs reopen the Song menu).
+/// The Spotify client, for code that runs without one at hand (a new song refreshes the windows).
 static API: OnceLock<Arc<Api>> = OnceLock::new();
 
-/// What a row of the menu right of the panel does.
+/// What a row in a side window (Song, Queue, Settings) does.
 #[derive(Clone)]
 enum MenuAction {
     /// Song menu: like the playing song, or take it out of Liked Songs.
@@ -41,8 +43,6 @@ enum MenuAction {
     AddTo(String, String),
     /// Queue: skip forward this many songs.
     Skip(usize),
-    /// Source: show this source in the list (0 Recent, 1 Playlists, 2 Liked).
-    Source(i32),
     /// Settings: step this setting to its next value.
     Setting(&'static str),
 }
@@ -70,8 +70,8 @@ thread_local! {
     static ART_ASKED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     static PROGRESS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static PREFS: RefCell<Settings> = RefCell::new(Settings::load());
-    /// What the menu's rows do, row for row.
-    static MENU: RefCell<Vec<MenuAction>> = const { RefCell::new(Vec::new()) };
+    /// What each side window's rows do, row for row (indexed by Pane).
+    static ACTIONS: RefCell<[Vec<MenuAction>; 3]> = const { RefCell::new([Vec::new(), Vec::new(), Vec::new()]) };
     /// The playing song, for the Song menu.
     static NOW: RefCell<Option<Playback>> = const { RefCell::new(None) };
     /// Whether the playing song is liked (None: not known yet).
@@ -282,40 +282,43 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Dock boxes (and Ctrl+Q / Ctrl+,): open that menu right of the panel, or close it if
-    // it's the one open. "" closes whatever is open.
+    // The windows above the bar just opened (hover, Enter, or a window key).
     {
         let weak = ui.as_weak();
         let api = api.clone();
-        ui.on_toggle_menu(move |name| {
+        ui.on_opened(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if name.is_empty() || ui.get_menu() == name {
-                close_menu(&ui);
-            } else {
-                open_menu(&ui, &api, &name);
-            }
+            load_panes(&ui, &api);
         });
     }
 
     {
         let weak = ui.as_weak();
         let api = api.clone();
-        ui.on_menu_activate(move |index| {
+        ui.on_menu_activate(move |pane, index| {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(action) = MENU.with(|m| m.borrow().get(index as usize).cloned()) else {
+            let Some(pane) = Pane::from_name(&pane) else {
                 return;
             };
-            menu_activate(&ui, &api, index, action);
+            let Some(action) =
+                ACTIONS.with(|a| a.borrow()[pane.idx()].get(index as usize).cloned())
+            else {
+                return;
+            };
+            menu_activate(&ui, &api, pane, index, action);
         });
     }
 
     {
         let weak = ui.as_weak();
-        let api = api.clone();
-        ui.on_menu_back(move || {
+        ui.on_song_back(move || {
             let Some(ui) = weak.upgrade() else { return };
-            open_menu(&ui, &api, "song");
-            ui.invoke_select_menu_index(1);
+            SONG_GEN.fetch_add(1, Ordering::SeqCst);
+            ui.set_song_sub(false);
+            ui.set_song_status("".into());
+            show_song_menu(&ui);
+            ui.invoke_reset_menu("song".into());
+            ui.set_song_selected(1);
         });
     }
 
@@ -408,11 +411,18 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
                 let (pos, dur) = PROGRESS.get();
                 let pos = (pos + 1000).min(dur);
                 PROGRESS.set((pos, dur));
+                ui.set_np_jump(false);
                 show_progress(&ui, pos, dur);
             },
         );
     }
 
+    apply_window_prefs(&ui);
+    ui.set_expanded(PREFS.with(|p| p.borrow().open_expanded));
+    show_settings_menu(&ui);
+    if ui.get_expanded() {
+        load_panes(&ui, &api);
+    }
     let start = PREFS.with(|p| p.borrow().start_source());
     ui.set_tab(start);
     load_tab(&ui, &api, start);
@@ -454,86 +464,106 @@ fn in_liked(ui: &Popup) -> bool {
     }
 }
 
-fn close_menu(ui: &Popup) {
-    MENU_GEN.fetch_add(1, Ordering::SeqCst);
-    ui.set_menu("".into());
-    ui.set_menu_sub(false);
+/// The three side windows that list rows (the Volume window has none).
+#[derive(Clone, Copy, PartialEq)]
+enum Pane {
+    Song,
+    Queue,
+    Settings,
 }
 
-/// Opens a menu right of the panel (or shows it fresh), loading what it lists.
-fn open_menu(ui: &Popup, api: &Arc<Api>, name: &str) {
-    let generation = MENU_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    ui.set_menu(name.into());
-    ui.set_menu_sub(false);
-    ui.set_menu_meta("".into());
-    ui.set_menu_status("".into());
-    ui.set_menu_selected(0);
-    match name {
-        "song" => {
-            ui.set_menu_title("Song".into());
-            show_song_menu(ui);
-            check_liked(ui, api, generation);
-        }
-        "queue" => {
-            ui.set_menu_title("Queue".into());
-            set_menu_rows(ui, Vec::new());
-            ui.set_menu_status("Loading…".into());
-            let weak = ui.as_weak();
-            let api = api.clone();
-            std::thread::spawn(move || {
-                let result = api.queue_list();
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if MENU_GEN.load(Ordering::SeqCst) != generation {
-                        return;
-                    }
-                    match result {
-                        Ok(items) => {
-                            ui.set_menu_meta(count(items.len(), "song").into());
-                            let rows = items
-                                .iter()
-                                .map(|i| {
-                                    let n = match i.action {
-                                        Action::QueueSkip(n) => n,
-                                        _ => 1,
-                                    };
-                                    (song_row(i), MenuAction::Skip(n))
-                                })
-                                .collect();
-                            show_song_rows(&ui, generation, rows, &items);
-                        }
-                        Err(e) => ui.set_menu_status(e.into()),
-                    }
-                });
-            });
-        }
-        "source" => {
-            ui.set_menu_title("Source".into());
-            let tab = ui.get_tab();
-            let row = |i: i32, icon: &str, title: &str| {
-                (
-                    action_row(icon, title, tab == i, false),
-                    MenuAction::Source(i),
-                )
-            };
-            set_menu_rows(
-                ui,
-                vec![
-                    row(0, "clock", "Recent"),
-                    row(1, "list-music", "Playlists"),
-                    row(2, "heart", "Liked"),
-                ],
-            );
-            ui.set_menu_selected(tab);
-        }
-        "volume" => {
-            ui.set_menu_title("Volume".into());
-            set_menu_rows(ui, Vec::new());
-        }
-        _ => {
-            ui.set_menu_title("Settings".into());
-            show_settings_menu(ui);
+impl Pane {
+    fn from_name(name: &str) -> Option<Pane> {
+        match name {
+            "song" => Some(Pane::Song),
+            "queue" => Some(Pane::Queue),
+            "settings" => Some(Pane::Settings),
+            _ => None,
         }
     }
+
+    fn idx(self) -> usize {
+        self as usize
+    }
+
+    fn generation(self) -> &'static AtomicU64 {
+        match self {
+            Pane::Song => &SONG_GEN,
+            Pane::Queue => &QUEUE_GEN,
+            Pane::Settings => &SETTINGS_GEN,
+        }
+    }
+
+    fn rows(self, ui: &Popup) -> ModelRc<MenuRow> {
+        match self {
+            Pane::Song => ui.get_song_rows(),
+            Pane::Queue => ui.get_queue_rows(),
+            Pane::Settings => ui.get_settings_rows(),
+        }
+    }
+
+    fn set_status(self, ui: &Popup, text: &str) {
+        match self {
+            Pane::Song => ui.set_song_status(text.into()),
+            Pane::Queue => ui.set_queue_status(text.into()),
+            Pane::Settings => {}
+        }
+    }
+}
+
+/// Fills the side windows that are on, once the windows above the bar open.
+fn load_panes(ui: &Popup, api: &Arc<Api>) {
+    if ui.get_show_song() && !ui.get_song_sub() {
+        show_song_menu(ui);
+        check_liked(ui, api);
+    }
+    if ui.get_show_queue() {
+        load_queue(ui, api);
+    }
+}
+
+/// Asks Spotify what plays next and shows it in the Queue window.
+fn load_queue(ui: &Popup, api: &Arc<Api>) {
+    let generation = QUEUE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if ui.get_queue_rows().row_count() == 0 {
+        ui.set_queue_status("Loading…".into());
+    }
+    let weak = ui.as_weak();
+    let api = api.clone();
+    std::thread::spawn(move || {
+        let result = api.queue_list();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if QUEUE_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            match result {
+                Ok(items) => {
+                    ui.set_queue_meta(if items.is_empty() {
+                        "".into()
+                    } else {
+                        count(items.len(), "song").into()
+                    });
+                    let rows = items
+                        .iter()
+                        .map(|i| {
+                            let n = match i.action {
+                                Action::QueueSkip(n) => n,
+                                _ => 1,
+                            };
+                            (song_row(i), MenuAction::Skip(n))
+                        })
+                        .collect();
+                    show_song_rows(&ui, Pane::Queue, generation, rows, &items);
+                    if items.is_empty() {
+                        ui.set_queue_status(
+                            "Nothing queued. Shift+Enter on a song adds it.".into(),
+                        );
+                    }
+                }
+                Err(e) => ui.set_queue_status(e.into()),
+            }
+        });
+    });
 }
 
 fn count(n: usize, noun: &str) -> String {
@@ -568,26 +598,45 @@ fn song_row(i: &Item) -> MenuRow {
     }
 }
 
-/// Puts rows in the menu, keeping the selected row where it was if it still exists.
-fn set_menu_rows(ui: &Popup, rows: Vec<(MenuRow, MenuAction)>) {
+/// Puts rows in a side window, keeping the selected row where it was if it still exists.
+fn set_pane_rows(ui: &Popup, pane: Pane, rows: Vec<(MenuRow, MenuAction)>) {
     let (rows, actions): (Vec<MenuRow>, Vec<MenuAction>) = rows.into_iter().unzip();
     let len = rows.len() as i32;
-    MENU.with(|m| *m.borrow_mut() = actions);
-    ui.set_menu_rows(ModelRc::new(VecModel::from(rows)));
-    if ui.get_menu_selected() >= len {
-        ui.set_menu_selected(0);
+    ACTIONS.with(|a| a.borrow_mut()[pane.idx()] = actions);
+    let model = ModelRc::new(VecModel::from(rows));
+    match pane {
+        Pane::Song => {
+            ui.set_song_rows(model);
+            if ui.get_song_selected() >= len {
+                ui.set_song_selected(0);
+            }
+        }
+        Pane::Queue => {
+            ui.set_queue_rows(model);
+            if ui.get_queue_selected() >= len {
+                ui.set_queue_selected(0);
+            }
+        }
+        Pane::Settings => {
+            ui.set_settings_rows(model);
+            if ui.get_settings_selected() >= len {
+                ui.set_settings_selected(0);
+            }
+        }
     }
 }
 
 /// Song rows (the queue, the playlist picker), then their covers.
-fn show_song_rows(ui: &Popup, generation: u64, rows: Vec<(MenuRow, MenuAction)>, items: &[Item]) {
+fn show_song_rows(
+    ui: &Popup,
+    pane: Pane,
+    generation: u64,
+    rows: Vec<(MenuRow, MenuAction)>,
+    items: &[Item],
+) {
     let empty = rows.is_empty();
-    set_menu_rows(ui, rows);
-    ui.set_menu_status(if empty {
-        "Nothing here.".into()
-    } else {
-        "".into()
-    });
+    set_pane_rows(ui, pane, rows);
+    pane.set_status(ui, if empty { "Nothing here." } else { "" });
     let wanted: Vec<(usize, String)> = items
         .iter()
         .enumerate()
@@ -595,19 +644,17 @@ fn show_song_rows(ui: &Popup, generation: u64, rows: Vec<(MenuRow, MenuAction)>,
         .filter(|(_, url)| cached_art(Some(url)).is_none())
         .collect();
     if !wanted.is_empty() {
-        load_menu_art(ui.as_weak(), generation, wanted);
+        load_menu_art(ui.as_weak(), pane, generation, wanted);
     }
 }
 
-/// The Song menu's actions for the playing song.
+/// The Song window's actions for the playing song.
 fn show_song_menu(ui: &Popup) {
     let now = NOW.with(|n| n.borrow().clone()).filter(|p| p.uri.is_some());
     let Some(now) = now else {
-        set_menu_rows(ui, Vec::new());
-        ui.set_menu_status("Nothing is playing.".into());
+        set_pane_rows(ui, Pane::Song, Vec::new());
         return;
     };
-    ui.set_menu_status("".into());
     let liked = NOW_LIKED.get() == Some(true);
     let mut rows = vec![
         (
@@ -631,11 +678,11 @@ fn show_song_menu(ui: &Popup) {
             MenuAction::Open(uri, name),
         ));
     }
-    set_menu_rows(ui, rows);
+    set_pane_rows(ui, Pane::Song, rows);
 }
 
 /// Asks Spotify whether the playing song is liked, then updates the Like row.
-fn check_liked(ui: &Popup, api: &Arc<Api>, generation: u64) {
+fn check_liked(ui: &Popup, api: &Arc<Api>) {
     let Some(uri) = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone())) else {
         return;
     };
@@ -649,12 +696,16 @@ fn check_liked(ui: &Popup, api: &Arc<Api>, generation: u64) {
             let same = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone())) == Some(uri);
             if same {
                 NOW_LIKED.set(Some(liked));
-            }
-            if same && MENU_GEN.load(Ordering::SeqCst) == generation {
-                show_song_menu(&ui);
+                if !ui.get_song_sub() {
+                    show_song_menu(&ui);
+                }
             }
         });
     });
+}
+
+fn on_off(on: bool) -> String {
+    if on { "On" } else { "Off" }.into()
 }
 
 fn show_settings_menu(ui: &Popup) {
@@ -673,18 +724,38 @@ fn show_settings_menu(ui: &Popup) {
         };
         vec![
             row(
-                "Close after picking",
-                if p.close_after_pick { "On" } else { "Off" }.into(),
-                "close",
+                "Keybind opens",
+                if p.open_expanded { "Everything" } else { "Bar" }.into(),
+                "open_expanded",
             ),
+            row("Song window", on_off(p.song_window), "song_window"),
+            row("Queue window", on_off(p.queue_window), "queue_window"),
+            row("Volume window", on_off(p.volume_window), "volume_window"),
+            row("Close after picking", on_off(p.close_after_pick), "close"),
             row("Open on", p.open_on_label().into(), "open_on"),
             row("Volume step", format!("{}%", p.volume_step), "volume_step"),
         ]
     });
-    set_menu_rows(ui, rows);
+    set_pane_rows(ui, Pane::Settings, rows);
 }
 
-fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
+/// Shows or hides the side windows as the settings say.
+fn apply_window_prefs(ui: &Popup) {
+    let (song, queue, volume) = PREFS.with(|p| {
+        let p = p.borrow();
+        (p.song_window, p.queue_window, p.volume_window)
+    });
+    ui.set_show_song(song);
+    ui.set_show_queue(queue);
+    ui.set_show_volume(volume);
+    let focus = ui.get_active_window();
+    if (focus == "song" && !song) || (focus == "queue" && !queue) || (focus == "volume" && !volume)
+    {
+        ui.set_active_window("".into());
+    }
+}
+
+fn menu_activate(ui: &Popup, api: &Arc<Api>, pane: Pane, index: i32, action: MenuAction) {
     let now_uri = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone()));
     match action {
         MenuAction::Like => {
@@ -707,7 +778,7 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
                     ),
                     Err(e) => {
                         NOW_LIKED.set(Some(!like));
-                        if ui.get_menu() == "song" && !ui.get_menu_sub() {
+                        if !ui.get_song_sub() {
                             show_song_menu(&ui);
                         }
                         ui.set_status(e.into());
@@ -719,19 +790,18 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
             if now_uri.is_none() {
                 return;
             }
-            let generation = MENU_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-            ui.set_menu_sub(true);
-            ui.set_menu_title("Add to playlist".into());
-            ui.set_menu_meta("".into());
-            ui.set_menu_selected(0);
-            set_menu_rows(ui, Vec::new());
-            ui.set_menu_status("Loading…".into());
+            let generation = SONG_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            ui.set_song_sub(true);
+            ui.set_song_selected(0);
+            set_pane_rows(ui, Pane::Song, Vec::new());
+            ui.invoke_reset_menu("song".into());
+            ui.set_song_status("Loading…".into());
             let weak = ui.as_weak();
             let api = api.clone();
             std::thread::spawn(move || {
                 let result = api.own_playlists();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if MENU_GEN.load(Ordering::SeqCst) != generation {
+                    if SONG_GEN.load(Ordering::SeqCst) != generation {
                         return;
                     }
                     match result {
@@ -746,20 +816,19 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
                                     _ => None,
                                 })
                                 .collect();
-                            show_song_rows(&ui, generation, rows, &items);
+                            show_song_rows(&ui, Pane::Song, generation, rows, &items);
                             if items.is_empty() {
-                                ui.set_menu_status("You have no playlists of your own yet.".into());
+                                ui.set_song_status("You have no playlists of your own yet.".into());
                             }
                         }
-                        Err(e) => ui.set_menu_status(e.into()),
+                        Err(e) => ui.set_song_status(e.into()),
                     }
                 });
             });
         }
         MenuAction::AddTo(playlist, name) => {
             let Some(uri) = now_uri else { return };
-            open_menu(ui, api, "song");
-            ui.invoke_select_menu_index(1);
+            ui.invoke_song_back();
             ui.set_status(format!("Adding to {name}…").into());
             let weak = ui.as_weak();
             let api = api.clone();
@@ -772,26 +841,12 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
             });
         }
         MenuAction::Open(uri, name) => {
-            close_menu(ui);
+            ui.set_active_window("".into());
             open_view(ui, api, uri, name);
         }
         MenuAction::Skip(n) => {
             let weak = ui.as_weak();
             run_action(&weak, api, true, move |api| api.skip_n(n).map(|_| ""));
-            // If Pluck stays open, show the shorter queue once Spotify has moved on.
-            let api = api.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(900));
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if ui.get_menu() == "queue" {
-                        open_menu(&ui, &api, "queue");
-                    }
-                });
-            });
-        }
-        MenuAction::Source(tab) => {
-            close_menu(ui);
-            ui.invoke_switch_tab(tab);
         }
         MenuAction::Setting(key) => {
             PREFS.with(|p| {
@@ -802,13 +857,28 @@ fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
                 }
             });
             show_settings_menu(ui);
-            ui.set_menu_selected(index);
+            ui.set_settings_selected(index);
+            let was_queue = ui.get_show_queue();
+            apply_window_prefs(ui);
+            if !was_queue && ui.get_show_queue() {
+                load_queue(ui, api);
+            }
+            if key == "song_window" && ui.get_show_song() {
+                show_song_menu(ui);
+                check_liked(ui, api);
+            }
         }
     }
+    let _ = pane;
 }
 
-/// Fetch covers for menu rows with a few worker threads, filling rows in as they arrive.
-fn load_menu_art(weak: slint::Weak<Popup>, generation: u64, wanted: Vec<(usize, String)>) {
+/// Fetch covers for side-window rows with a few worker threads, filling rows in as they arrive.
+fn load_menu_art(
+    weak: slint::Weak<Popup>,
+    pane: Pane,
+    generation: u64,
+    wanted: Vec<(usize, String)>,
+) {
     let wanted = Arc::new(wanted);
     let next = Arc::new(AtomicUsize::new(0));
     for _ in 0..wanted.len().min(4) {
@@ -817,7 +887,7 @@ fn load_menu_art(weak: slint::Weak<Popup>, generation: u64, wanted: Vec<(usize, 
             let agent = crate::spotify::agent();
             loop {
                 let n = next.fetch_add(1, Ordering::SeqCst);
-                if n >= wanted.len() || MENU_GEN.load(Ordering::SeqCst) != generation {
+                if n >= wanted.len() || pane.generation().load(Ordering::SeqCst) != generation {
                     return;
                 }
                 let (i, url) = &wanted[n];
@@ -826,10 +896,10 @@ fn load_menu_art(weak: slint::Weak<Popup>, generation: u64, wanted: Vec<(usize, 
                     continue;
                 };
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if MENU_GEN.load(Ordering::SeqCst) != generation {
+                    if pane.generation().load(Ordering::SeqCst) != generation {
                         return;
                     }
-                    let rows = ui.get_menu_rows();
+                    let rows = pane.rows(&ui);
                     if let Some(mut row) = rows.row_data(i) {
                         row.art = Image::from_rgba8(pixels);
                         row.has_art = true;
@@ -1169,8 +1239,8 @@ fn refresh_playback(weak: &slint::Weak<Popup>, api: &Api) {
     let art = cover.as_ref().map(|c| {
         to_pixels(&image::imageops::resize(
             c,
-            112,
-            112,
+            240,
+            240,
             image::imageops::FilterType::Triangle,
         ))
     });
@@ -1186,22 +1256,28 @@ fn show_playback(
     glow: Option<Pixels>,
     accent: Option<(u8, u8, u8)>,
 ) {
-    // A new song: the Song menu (if open) shows it, and whether it's liked is asked again.
+    // A new song: the windows show it, and whether it's liked is asked again. The progress
+    // bar jumps back instead of sliding.
     let new_song = NOW.with(|n| n.borrow().as_ref().map(|p| p.uri.clone())) != Some(pb.uri.clone());
     NOW.with(|n| *n.borrow_mut() = Some(pb.clone()));
+    ui.set_np_jump(new_song);
     if new_song {
         NOW_LIKED.set(None);
-        if ui.get_menu() == "song"
-            && !ui.get_menu_sub()
+        if !ui.get_song_sub() {
+            show_song_menu(ui);
+        }
+        if ui.get_expanded()
             && let Some(api) = API.get()
         {
-            open_menu(ui, api, "song");
+            check_liked(ui, api);
+            if ui.get_show_queue() {
+                load_queue(ui, api);
+            }
         }
     }
     ui.set_np_visible(true);
     ui.set_np_title(pb.title.into());
     ui.set_np_artist(pb.artist.into());
-    ui.set_np_device(pb.device.into());
     ui.set_np_playing(pb.is_playing);
     ui.set_np_has_volume(pb.volume.is_some());
     ui.set_np_volume(pb.volume.map(i32::from).unwrap_or(0));
@@ -1214,7 +1290,7 @@ fn show_playback(
         ui.set_glow(Image::from_rgba8(glow));
     }
     if let Some((r, g, b)) = accent {
-        ui.set_accent(slint::Color::from_rgb_u8(r, g, b));
+        ui.set_cover_accent(slint::Color::from_rgb_u8(r, g, b));
     }
     PROGRESS.set((pb.progress_ms, pb.duration_ms));
     show_progress(ui, pb.progress_ms, pb.duration_ms);
@@ -1226,7 +1302,8 @@ fn show_progress(ui: &Popup, pos: u64, dur: u64) {
     } else {
         0.0
     });
-    ui.set_np_time(format!("{} / {}", fmt_time(pos), fmt_time(dur)).into());
+    ui.set_np_elapsed(fmt_time(pos).into());
+    ui.set_np_length(fmt_time(dur).into());
 }
 
 fn fetch_image(agent: &ureq::Agent, url: &str) -> Option<RgbaImage> {

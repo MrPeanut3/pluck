@@ -6,7 +6,7 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 
 ## How it works
 
-- `pluck` is a short-lived popup (Rust + Slint, software renderer, ~34 MB while open, 0 MB when closed).
+- `pluck` is a short-lived popup (Rust + Slint, software renderer, ~37 MB while open, 0 MB when closed).
 - Audio comes from **librespot**, a small Spotify Connect player running as a user service (`pluck-player`). Pluck tells Spotify to play on it, or on whatever device is already active (phone, desktop app).
 - Spotify login uses PKCE (no client secret). The token is stored in `~/.config/pluck/token.json` (mode 0600).
 
@@ -14,6 +14,8 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 
 | Key | Does |
 |---|---|
+| (bar only) Enter / Up / Down | open the windows above the bar (hovering the bar does too) |
+| (bar only) Space | play / pause |
 | type | search songs, artists and albums |
 | Tab / Shift+Tab | Songs / Artists / Albums (while searching), the song source: Recent / Playlists / Liked (search empty) |
 | Up / Down, PgUp / PgDn | move |
@@ -23,29 +25,32 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 | Shift+Enter | add a song to the queue |
 | type (in a list you opened) | filter it |
 | Esc / Left / Backspace | back out (Esc closes at the top level) |
-| Ctrl+Q | Queue menu: what plays next; Enter skips ahead to that song |
-| Ctrl+, | Settings menu: Enter changes the selected one |
-| (in a menu) Up / Down, Enter, Esc | move, pick, back to the list (typing also goes back to the list and searches) |
-| Ctrl+Up / Ctrl+Down | volume ±5 % or ±10 % (Settings; also: the Volume menu, or scroll over the now-playing card) |
+| Ctrl+L | Song window: like, add to a playlist, go to album / artist |
+| Ctrl+Q | Queue window: Enter skips ahead to that song |
+| Ctrl+, | Settings window (the gear in the bar): Enter changes the selected one |
+| (in a side window) Up / Down, Enter, Esc | move, pick, back to the main window (typing also goes back and searches) |
+| Ctrl+Up / Ctrl+Down | volume ±5 % or ±10 % (Settings; also Up / Down in the Volume window, or scroll over it) |
 | Ctrl+Space | play / pause |
 | Ctrl+Left / Ctrl+Right | previous / next |
 | Esc | close |
 
-## The dock
+## The bar and the windows
 
-Five boxes float beside the panel. Each opens a menu on the right of the panel, sliding out from behind it; another box swaps what it shows, and the same box again (or Esc) closes it. While a menu is open the keyboard works in it, and the list stays usable.
+The keybind opens only a bar: play/pause, the song, its time, and a gear for Settings. Hovering the bar (or Enter) opens a row of windows above it, all on one 12px gap like tiled windows:
 
-- **Source** (top, named after the current one): Recent, Playlists or Liked.
-- **Song**: the playing song. Like it, add it to one of your playlists, or open its album or artist in the panel.
-- **Queue**: what plays now and next. Enter skips ahead to that song.
-- **Volume**: one big bar that fills from the bottom in the cover's colour. Click or drag to set it, scroll over it (or Up / Down) to step it.
-- **Settings**: Enter changes the selected one.
+- **Song**: the playing song's cover. Like it, add it to one of your playlists, or open its album or artist in the main window.
+- **Queue**: what plays next. Enter skips ahead to that song.
+- **Volume**: a slim bar that fills from the bottom in the cover's colour. Click or drag to set it, scroll over it (or Up / Down) to step it.
+- **Main**: search, the Recent / Playlists / Liked tabs, and the list.
+- **Settings** (right of the main window, from the gear or Ctrl+,).
 
-Clicking the empty area around the panel closes Pluck.
+The window with the keyboard has a lighter border; click a window to give it the keyboard. Clicking the empty area around the windows closes Pluck.
 
-Settings (saved in `~/.config/pluck/settings.json`): close after picking a song, which source to open on (Recent, Playlists, Liked or the last one used), and the volume step.
+Settings (saved in `~/.config/pluck/settings.json`): what the keybind opens (the bar, or everything), which side windows to show (Song, Queue, Volume), close after picking a song, which source to open on (Recent, Playlists, Liked or the last one used), and the volume step.
 
-The window is see-through around the panel and dock, which needs a patched softbuffer (`vendor/softbuffer`, see `PLUCK-PATCH.md` there) and a niri rule without niri's own corners, shadow and blur (below).
+The look follows a shadcn-style dark theme (DM Sans, Geist Mono for times, neutral greys, 16px radius); the accent comes from the playing song's cover.
+
+The window is see-through around the bar and windows, which needs a patched softbuffer (`vendor/softbuffer`, see `PLUCK-PATCH.md` there) and a niri rule without niri's own corners, shadow and blur (below).
 
 An artist opens into their albums and singles (Spotify removed the artist top-tracks endpoint); Ctrl+Enter on an artist plays Spotify's artist mix.
 
@@ -77,8 +82,8 @@ An artist opens into their albums and singles (Spotify removed the artist top-tr
        match app-id="^pluck$"
        open-floating true
        open-focused true
-       // centres the panel on a 1920x1080 output (the window is 1160x620, panel at 135,40)
-       default-floating-position x=481 y=208 relative-to="top-left"
+       // centres it on a 1920x1080 output (the window is 1770x696)
+       default-floating-position x=75 y=192 relative-to="top-left"
        geometry-corner-radius 0
        clip-to-geometry false
        focus-ring { off; }
@@ -103,7 +108,7 @@ Owner needs Premium, max 5 users per app, search returns at most 10 results per 
 MIT, see `LICENSE`. Bundled parts keep their own licenses:
 
 - `vendor/softbuffer`: softbuffer 0.4.8 (MIT or Apache-2.0) with a 2-line patch, see `vendor/softbuffer/PLUCK-PATCH.md`.
-- `ui/fonts`: Hanken Grotesk (SIL Open Font License, `ui/fonts/OFL.txt`).
+- `ui/fonts`: DM Sans and Geist Mono, static instances made from the Google Fonts variable fonts (SIL Open Font License, `ui/fonts/OFL-DMSans.txt`, `ui/fonts/OFL-GeistMono.txt`).
 - Icons: paths from [Lucide](https://lucide.dev) (ISC).
 
 Pluck isn't affiliated with Spotify. It uses Spotify's Web API with your own developer app, and plays through [librespot](https://github.com/librespot-org/librespot).

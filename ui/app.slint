@@ -1,6 +1,7 @@
-import "./fonts/HankenGrotesk-400.ttf";
-import "./fonts/HankenGrotesk-500.ttf";
-import "./fonts/HankenGrotesk-600.ttf";
+import "./fonts/DMSans-400.ttf";
+import "./fonts/DMSans-500.ttf";
+import "./fonts/DMSans-600.ttf";
+import "./fonts/GeistMono-500.ttf";
 
 export struct Row {
     title: string,
@@ -12,7 +13,7 @@ export struct Row {
     kind: int,
 }
 
-// A row in the menu right of the panel.
+// A row in the Song, Queue or Settings window.
 export struct MenuRow {
     // 0 action (icon + label), 1 song or playlist (cover + two lines), 2 setting (label + value)
     kind: int,
@@ -25,31 +26,51 @@ export struct MenuRow {
     has-art: bool,
     // Actions: shown as on (Like when the song is liked).
     on: bool,
-    // Opens something in place of the menu.
+    // Opens something in place of the rows.
     chevron: bool,
 }
 
+// Colours and sizes from Lukas's theme (shadcn-style, dark): oklch values turned into sRGB.
 global Theme {
-    out property <color> bg: #0b0c0f;
-    out property <color> text: #f3f4f6;
-    out property <color> dim: #a1a3ad;
-    out property <color> faint: #62656f;
-    out property <color> line: #ffffff14;
+    // --background / --popover: every window's surface.
+    out property <color> bg: #171717;
+    // --card
+    out property <color> card: #0e0e0e;
+    // --muted / --input / --border / --secondary
+    out property <color> muted: #262626;
+    out property <color> border: #262626;
+    // --accent: hovered and selected surfaces.
+    out property <color> accent: #404040;
+    // --ring: the focused window's border.
+    out property <color> ring: #737373;
+    // --foreground
+    out property <color> text: #fafafa;
+    // --muted-foreground
+    out property <color> dim: #a1a1a1;
+    // Least important text (hints, empty states): between ring and muted-foreground.
+    out property <color> faint: #8a8a8a;
+    // --primary / --primary-foreground: the filled buttons.
+    out property <color> primary: #e5e5e5;
+    out property <color> primary-fg: #171717;
+    // --chart-2: the accent until a cover gives one.
+    out property <color> brand: #3a81f6;
+    // --radius (1rem) and the smaller steps shadcn derives from it.
+    out property <length> radius: 16px;
+    out property <length> radius-md: 14px;
+    out property <length> radius-sm: 12px;
+    // --shadow-*: 0 1px 3px, black at 10%.
+    out property <color> shadow: #0000001a;
+
     out property <length> row-h: 56px;
-    // Where the panel sits in the see-through window: room for the dock on the left,
-    // and for shadows around it.
-    // Everything outside the panel (dock, menu) sits on one rhythm:
-    // a 12px gap, the same as between the panel's own blocks, and lined up with the
-    // panel's top and bottom edges.
-    out property <length> float-gap: 12px;
-    out property <length> dock-w: 83px;
-    out property <length> dock-h: 62px;
-    // Where the panel sits in the see-through window: room on the left for the dock, and
-    // 40px around for shadows.
-    out property <length> panel-x: 40px + self.dock-w + self.float-gap;
-    out property <length> panel-y: 40px;
-    // The menu right of the panel.
+    // Every window sits on one gap (--spacing x 3), like tiled windows.
+    out property <length> gap: 12px;
+    // Room around the group for shadows.
+    out property <length> margin: 40px;
+    out property <length> main-w: 680px;
+    out property <length> main-h: 540px;
     out property <length> menu-w: 293px;
+    out property <length> volume-w: 83px;
+    out property <length> bar-h: 64px;
 }
 
 // Lucide icons (lucide.dev, ISC licence), 24x24 viewbox.
@@ -57,17 +78,12 @@ global Icons {
     out property <string> search: "M 19 11 A 8 8 0 1 1 3 11 A 8 8 0 1 1 19 11 Z M 21 21 L 16.65 16.65";
     out property <string> play: "M 6 3 L 20 12 L 6 21 Z";
     out property <string> pause: "M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z";
-    out property <string> next: "M 5 4 L 15 12 L 5 20 Z M 19 5 L 19 19";
-    out property <string> prev: "M 19 20 L 9 12 L 19 4 Z M 5 19 L 5 5";
     out property <string> chevron-left: "M 15 18 L 9 12 L 15 6";
     out property <string> chevron-right: "M 9 18 L 15 12 L 9 6";
     out property <string> music: "M 9 18 L 9 5 L 21 3 L 21 16 M 9 18 A 3 3 0 1 1 3 18 A 3 3 0 1 1 9 18 Z M 21 16 A 3 3 0 1 1 15 16 A 3 3 0 1 1 21 16 Z";
     out property <string> list-music: "M 21 15 L 21 6 M 21 15.5 A 2.5 2.5 0 1 1 16 15.5 A 2.5 2.5 0 1 1 21 15.5 Z M 12 12 L 3 12 M 16 6 L 3 6 M 12 18 L 3 18";
     out property <string> disc: "M 22 12 A 10 10 0 1 1 2 12 A 10 10 0 1 1 22 12 Z M 14 12 A 2 2 0 1 1 10 12 A 2 2 0 1 1 14 12 Z";
     out property <string> user: "M 16 7 A 4 4 0 1 1 8 7 A 4 4 0 1 1 16 7 Z M 19 21 L 19 19 A 4 4 0 0 0 15 15 L 9 15 A 4 4 0 0 0 5 19 L 5 21";
-    out property <string> monitor: "M 4 3 L 20 3 A 2 2 0 0 1 22 5 L 22 15 A 2 2 0 0 1 20 17 L 4 17 A 2 2 0 0 1 2 15 L 2 5 A 2 2 0 0 1 4 3 Z M 8 21 L 16 21 M 12 17 L 12 21";
-    out property <string> smartphone: "M 7 2 L 17 2 A 2 2 0 0 1 19 4 L 19 20 A 2 2 0 0 1 17 22 L 7 22 A 2 2 0 0 1 5 20 L 5 4 A 2 2 0 0 1 7 2 Z M 12 18 L 12.01 18";
-    out property <string> speaker: "M 6 2 L 18 2 A 2 2 0 0 1 20 4 L 20 20 A 2 2 0 0 1 18 22 L 6 22 A 2 2 0 0 1 4 20 L 4 4 A 2 2 0 0 1 6 2 Z M 16 14 A 4 4 0 1 1 8 14 A 4 4 0 1 1 16 14 Z M 12 6 L 12.01 6";
     out property <string> volume: "M 11 5 L 6 9 L 2 9 L 2 15 L 6 15 L 11 19 Z M 15.54 8.46 A 5 5 0 0 1 15.54 15.53 M 19.07 4.93 A 10 10 0 0 1 19.07 19.07";
     out property <string> volume-x: "M 11 5 L 6 9 L 2 9 L 2 15 L 6 15 L 11 19 Z M 22 9 L 16 15 M 16 9 L 22 15";
     out property <string> clock: "M 22 12 A 10 10 0 1 1 2 12 A 10 10 0 1 1 22 12 Z M 12 6 L 12 12 L 16 14";
@@ -92,17 +108,20 @@ component IconButton inherits Rectangle {
     in property <string> icon;
     in property <bool> filled: true;
     in property <length> size: 34px;
+    in property <length> radius: self.size / 2;
     in property <color> tint: Theme.text;
     in property <color> fill-color: transparent;
+    in property <bool> enabled: true;
     out property <bool> hovered: ta.has-hover;
     callback clicked;
     width: root.size;
     height: root.size;
-    border-radius: root.size / 2;
-    // Filled buttons dim a little on hover; bare ones get a faint backdrop.
+    border-radius: root.radius;
+    opacity: root.enabled ? 1 : 0.4;
+    // Filled buttons dim a little on hover; bare ones get the accent surface.
     background: root.fill-color == transparent
-        ? (ta.pressed ? #ffffff2a : ta.has-hover ? #ffffff16 : transparent)
-        : (ta.pressed ? root.fill-color.darker(0.25) : ta.has-hover ? root.fill-color.darker(0.1) : root.fill-color);
+        ? (ta.pressed ? Theme.accent : ta.has-hover ? Theme.muted : transparent)
+        : (ta.pressed ? root.fill-color.darker(0.2) : ta.has-hover ? root.fill-color.darker(0.08) : root.fill-color);
     animate background { duration: 120ms; }
     Icon {
         icon: root.icon;
@@ -110,8 +129,11 @@ component IconButton inherits Rectangle {
         filled: root.filled;
         width: root.size * 0.42;
         height: root.size * 0.42;
+        // A slight press.
+        y: (parent.height - self.height) / 2 + (ta.pressed ? 1px : 0px);
     }
     ta := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -119,16 +141,14 @@ component IconButton inherits Rectangle {
 
 component Key inherits Rectangle {
     in property <string> label;
-    background: #ffffff0f;
-    border-radius: 5px;
-    border-width: 1px;
-    border-color: #ffffff12;
+    background: Theme.muted;
+    border-radius: 6px;
     width: t.preferred-width + 12px;
     height: 20px;
     t := Text {
         text: root.label;
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
         color: Theme.dim;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -145,27 +165,27 @@ component Hint inherits HorizontalLayout {
     }
     Text {
         text: root.label;
-        font-size: 11px;
+        font-size: 12px;
         color: Theme.faint;
         vertical-alignment: center;
     }
 }
 
+// Source and search tabs: shadcn-style segmented pills.
 component Pill inherits Rectangle {
     in property <string> label;
     in property <bool> active;
-    in property <color> accent;
     callback clicked;
-    height: 26px;
+    height: 28px;
     width: t.preferred-width + 24px;
-    border-radius: 13px;
-    background: root.active ? root.accent.with-alpha(0.2) : ta.has-hover ? #ffffff0d : transparent;
+    border-radius: 14px;
+    background: root.active ? Theme.primary : ta.has-hover ? Theme.muted : transparent;
     animate background { duration: 140ms; }
     t := Text {
         text: root.label;
-        font-size: 12px;
-        font-weight: 600;
-        color: root.active ? Theme.text : Theme.dim;
+        font-size: 13px;
+        font-weight: 500;
+        color: root.active ? Theme.primary-fg : ta.has-hover ? Theme.text : Theme.dim;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -176,32 +196,31 @@ component Pill inherits Rectangle {
 }
 
 component PlayPill inherits Rectangle {
-    in property <color> accent;
     callback clicked;
-    height: 26px;
+    height: 28px;
     width: row.preferred-width;
-    border-radius: 13px;
-    background: ta.pressed ? root.accent.darker(0.2) : ta.has-hover ? root.accent.brighter(0.1) : root.accent;
+    border-radius: 14px;
+    background: ta.pressed ? Theme.primary.darker(0.2) : ta.has-hover ? Theme.primary.darker(0.08) : Theme.primary;
     animate background { duration: 120ms; }
     row := HorizontalLayout {
         padding-left: 10px;
-        padding-right: 12px;
+        padding-right: 13px;
         spacing: 6px;
         VerticalLayout {
             alignment: center;
             Icon {
                 icon: Icons.play;
                 filled: true;
-                tint: Theme.bg;
+                tint: Theme.primary-fg;
                 width: 11px;
                 height: 11px;
             }
         }
         Text {
             text: "Play";
-            font-size: 12px;
-            font-weight: 600;
-            color: Theme.bg;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.primary-fg;
             vertical-alignment: center;
         }
     }
@@ -211,46 +230,44 @@ component PlayPill inherits Rectangle {
     }
 }
 
-// The device music plays on, in the now-playing card.
-component DeviceChip inherits Rectangle {
-    in property <string> name;
-    height: 20px;
-    width: Math.min(row.preferred-width, 170px);
-    border-radius: 10px;
-    background: #ffffff0a;
-    row := HorizontalLayout {
-        padding-left: 7px;
-        padding-right: 9px;
-        spacing: 5px;
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                icon: Icons.speaker;
-                tint: Theme.dim;
-                width: 11px;
-                height: 11px;
-                stroke-width: 2.4px;
-            }
-        }
-        Text {
-            text: root.name;
-            font-size: 11px;
-            font-weight: 500;
-            color: Theme.dim;
-            overflow: elide;
-            vertical-alignment: center;
-        }
+// A cover, or an icon for the kind of thing when there's none.
+component Cover inherits Rectangle {
+    in property <image> art;
+    in property <bool> has-art;
+    in property <int> kind;
+    in property <color> accent;
+    in property <length> icon-size: 18px;
+    clip: true;
+    background: root.kind == 2 ? root.accent.with-alpha(0.35) : Theme.muted;
+    if root.has-art: Image {
+        source: root.art;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+    }
+    if !root.has-art: Icon {
+        icon: root.kind == 2 ? Icons.heart
+            : root.kind == 1 ? Icons.list-music
+            : root.kind == 3 ? Icons.disc
+            : root.kind == 4 ? Icons.user
+            : Icons.music;
+        filled: root.kind == 2;
+        tint: root.kind == 2 ? Theme.text : Theme.faint;
+        width: root.icon-size;
+        height: root.icon-size;
     }
 }
 
 component RowItem inherits Rectangle {
     in property <Row> data;
     in property <bool> selected;
+    // Draws its own selected background (the main list slides one highlight instead).
+    in property <bool> own-highlight: true;
     in property <color> accent;
     callback clicked;
     callback play-clicked;
-    border-radius: 10px;
-    background: root.selected ? root.accent.with-alpha(0.15) : ta.has-hover ? #ffffff08 : transparent;
+    border-radius: Theme.radius-sm;
+    background: root.selected && root.own-highlight ? Theme.muted : ta.has-hover ? Theme.muted.with-alpha(0.5) : transparent;
     animate background { duration: 90ms; }
 
     ta := TouchArea {
@@ -258,44 +275,20 @@ component RowItem inherits Rectangle {
         clicked => { root.clicked(); }
     }
 
-    Rectangle {
-        x: 0;
-        width: 3px;
-        height: root.selected ? 22px : 0px;
-        border-radius: 1.5px;
-        background: root.accent;
-        animate height { duration: 140ms; easing: ease-out; }
-    }
-
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: 8px;
         padding-right: 8px;
         spacing: 12px;
         VerticalLayout {
             alignment: center;
-            Rectangle {
+            Cover {
                 width: 40px;
                 height: 40px;
-                border-radius: root.data.kind == 4 ? 20px : root.data.kind == 0 ? 6px : 8px;
-                clip: true;
-                background: root.data.kind == 2 ? root.accent.with-alpha(0.35) : #ffffff0f;
-                if root.data.has-art: Image {
-                    source: root.data.art;
-                    width: parent.width;
-                    height: parent.height;
-                    image-fit: cover;
-                }
-                if !root.data.has-art: Icon {
-                    icon: root.data.kind == 2 ? Icons.heart
-                        : root.data.kind == 1 ? Icons.list-music
-                        : root.data.kind == 3 ? Icons.disc
-                        : root.data.kind == 4 ? Icons.user
-                        : Icons.music;
-                    filled: root.data.kind == 2;
-                    tint: root.data.kind == 2 ? Theme.text : Theme.faint;
-                    width: 18px;
-                    height: 18px;
-                }
+                border-radius: root.data.kind == 4 ? 20px : 8px;
+                art: root.data.art;
+                has-art: root.data.has-art;
+                kind: root.data.kind;
+                accent: root.accent;
             }
         }
         VerticalLayout {
@@ -309,7 +302,7 @@ component RowItem inherits Rectangle {
                 font-weight: 500;
                 overflow: elide;
             }
-            Text {
+            if root.data.subtitle != "": Text {
                 text: root.data.subtitle;
                 color: Theme.dim;
                 font-size: 12px;
@@ -318,19 +311,19 @@ component RowItem inherits Rectangle {
         }
         Text {
             text: root.data.meta;
-            color: Theme.faint;
+            color: Theme.dim;
             font-size: 12px;
             vertical-alignment: center;
         }
         // Playlists, albums, artists: a play button (all of it) and a chevron (opens it).
         if root.data.kind >= 1 && root.data.kind <= 4: Rectangle {
             width: 30px;
-            play := IconButton {
+            IconButton {
                 visible: root.selected || ta.has-hover || self.hovered;
                 icon: Icons.play;
                 size: 28px;
-                tint: Theme.bg;
-                fill-color: Theme.text;
+                tint: Theme.primary-fg;
+                fill-color: Theme.primary;
                 clicked => { root.play-clicked(); }
             }
         }
@@ -346,61 +339,14 @@ component RowItem inherits Rectangle {
     }
 }
 
-// A box in the dock beside the panel.
-component DockBox inherits Rectangle {
-    in property <string> icon;
-    in property <string> label;
-    // Its menu is open.
-    in property <bool> active;
-    in property <color> accent;
-    out property <bool> hovered: ta.has-hover;
-    callback clicked;
-    width: Theme.dock-w;
-    height: Theme.dock-h;
-    border-radius: 14px;
-    // The open box is tinted with the accent, like the current row in a menu.
-    background: root.active ? Theme.bg.mix(root.accent, 0.8) : ta.pressed ? #1a1b20 : ta.has-hover ? #131418 : Theme.bg;
-    border-width: 1px;
-    border-color: root.active ? root.accent.with-alpha(0.4) : ta.has-hover ? #ffffff24 : #ffffff14;
-    drop-shadow-blur: 16px;
-    drop-shadow-offset-y: 6px;
-    drop-shadow-color: #00000066;
-    animate background, border-color { duration: 140ms; }
-    VerticalLayout {
-        alignment: center;
-        spacing: 6px;
-        HorizontalLayout {
-            alignment: center;
-            Icon {
-                icon: root.icon;
-                tint: root.active ? root.accent : ta.has-hover ? Theme.text : Theme.dim;
-                width: 18px;
-                height: 18px;
-            }
-        }
-        Text {
-            text: root.label;
-            font-size: 11px;
-            font-weight: 500;
-            color: root.active || ta.has-hover ? Theme.text : Theme.dim;
-            horizontal-alignment: center;
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// An action or a setting in the menu right of the panel.
+// An action or a setting in a side window.
 component MenuItem inherits Rectangle {
     in property <MenuRow> data;
     in property <bool> selected;
     in property <color> accent;
     callback clicked;
-    height: 44px;
-    border-radius: 10px;
-    background: root.selected ? root.accent.with-alpha(0.15) : ta.has-hover ? #ffffff08 : transparent;
+    border-radius: Theme.radius-sm;
+    background: root.selected ? Theme.muted : ta.has-hover ? Theme.muted.with-alpha(0.5) : transparent;
     animate background { duration: 90ms; }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -408,7 +354,7 @@ component MenuItem inherits Rectangle {
     }
     HorizontalLayout {
         padding-left: 12px;
-        padding-right: root.data.kind == 2 ? 12px : 10px;
+        padding-right: 12px;
         spacing: 12px;
         if root.data.kind == 0: VerticalLayout {
             alignment: center;
@@ -429,15 +375,15 @@ component MenuItem inherits Rectangle {
             text: root.data.title;
             font-size: 13px;
             font-weight: 500;
-            color: root.selected || ta.has-hover ? Theme.text : Theme.dim;
+            color: root.selected || ta.has-hover || root.data.kind == 2 ? Theme.text : Theme.dim;
             overflow: elide;
             vertical-alignment: center;
         }
         if root.data.kind == 2: Text {
             text: root.data.value;
             font-size: 13px;
-            font-weight: root.selected ? 600 : 500;
-            color: root.selected ? root.accent : Theme.text;
+            font-weight: 500;
+            color: root.selected ? Theme.text : Theme.dim;
             vertical-alignment: center;
         }
         if root.data.chevron: VerticalLayout {
@@ -452,31 +398,188 @@ component MenuItem inherits Rectangle {
     }
 }
 
+// A scrolling list of menu rows (actions, settings, songs or playlists).
+component MenuList inherits Rectangle {
+    in property <[MenuRow]> rows;
+    in-out property <int> selected;
+    // Highlight the selected row (only while its window has the keyboard).
+    in property <bool> focused;
+    in property <color> accent;
+    in property <length> row-h: 44px;
+    property <length> step: root.row-h + 2px;
+    callback activate(int);
+
+    public function move(delta: int) {
+        if (root.rows.length == 0) { return; }
+        root.selected = Math.clamp(root.selected + delta, 0, root.rows.length - 1);
+        let top = root.selected * root.step;
+        if (top < -flick.content-y) {
+            flick.content-y = -top;
+        } else if (top + root.row-h > -flick.content-y + flick.height) {
+            flick.content-y = -(top + root.row-h - flick.height);
+        }
+    }
+
+    public function reset() {
+        flick.content-y = 0;
+    }
+
+    flick := Flickable {
+        content-height: root.rows.length * root.step;
+        for row[i] in root.rows: Rectangle {
+            y: i * root.step;
+            width: flick.width;
+            height: root.row-h;
+            if row.kind == 1: RowItem {
+                width: parent.width;
+                height: parent.height;
+                data: { title: row.title, subtitle: row.subtitle, meta: row.value, art: row.art, has-art: row.has-art, kind: 0 };
+                selected: root.focused && i == root.selected;
+                accent: root.accent;
+                clicked => {
+                    root.selected = i;
+                    root.activate(i);
+                }
+            }
+            if row.kind != 1: MenuItem {
+                width: parent.width;
+                height: parent.height;
+                data: row;
+                selected: root.focused && i == root.selected;
+                accent: root.accent;
+                clicked => {
+                    root.selected = i;
+                    root.activate(i);
+                }
+            }
+        }
+    }
+}
+
+// One of Pluck's windows: the same surface, border and shadow for all of them.
+// The one with the keyboard gets the ring colour as its border.
+component Win inherits Rectangle {
+    in property <bool> focused;
+    // Clicking a window gives it the keyboard.
+    callback focus-me;
+    background: Theme.bg;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.focused ? Theme.ring : Theme.border;
+    animate border-color { duration: 160ms; }
+    drop-shadow-blur: 3px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: Theme.shadow;
+    clip: true;
+    // Clicks on empty spots stop here instead of closing Pluck.
+    TouchArea {
+        clicked => { root.focus-me(); }
+    }
+    @children
+}
+
+// A window's title line: name on the left, a count or so on the right.
+component WinHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> meta;
+    in property <bool> back;
+    callback back-clicked;
+    height: 24px;
+    spacing: 6px;
+    if root.back: IconButton {
+        icon: Icons.chevron-left;
+        filled: false;
+        size: 28px;
+        tint: Theme.dim;
+        clicked => { root.back-clicked(); }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        font-size: 14px;
+        font-weight: 600;
+        color: Theme.text;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.meta;
+        font-size: 12px;
+        color: Theme.faint;
+        vertical-alignment: center;
+    }
+}
+
+// An icon and a line or two, centred: what an empty window shows.
+component Empty inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> text;
+    alignment: center;
+    spacing: 10px;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            background: Theme.muted;
+            Icon {
+                icon: root.icon;
+                tint: Theme.dim;
+                width: 18px;
+                height: 18px;
+            }
+        }
+    }
+    Text {
+        text: root.text;
+        font-size: 13px;
+        color: Theme.dim;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+}
+
 export component Popup inherits Window {
     title: "Pluck";
     no-frame: true;
-    // Bigger than the panel and see-through: the dock and the menu float beside the panel.
-    width: Theme.panel-x + 680px + Theme.float-gap + Theme.menu-w + 40px;
-    height: Theme.panel-y * 2 + 540px;
+    // Big enough for every window at once, and see-through: the group sits in the middle.
+    width: Theme.margin * 2 + Theme.menu-w * 3 + Theme.volume-w + Theme.main-w + Theme.gap * 4;
+    height: Theme.margin * 2 + Theme.main-h + Theme.gap + Theme.bar-h;
     background: transparent;
-    default-font-family: "Hanken Grotesk";
+    default-font-family: "DM Sans";
     default-font-size: 14px;
 
-    in property <color> accent: #8b93ff;
+    // The cover's colour (Theme.brand until one is known); accent eases to it.
+    in property <color> cover-accent: Theme.brand;
+    property <color> accent: root.cover-accent;
+    animate accent { duration: 450ms; easing: ease-in-out; }
     in property <image> glow;
     in property <bool> has-glow;
 
     in property <bool> np-visible;
     in property <string> np-title;
     in property <string> np-artist;
-    in property <string> np-device;
     in property <image> np-art;
     in property <bool> has-np-art;
     in-out property <bool> np-playing;
     in-out property <int> np-volume;
     in property <bool> np-has-volume;
     in property <float> np-progress;
-    in property <string> np-time;
+    in property <string> np-elapsed;
+    in property <string> np-length;
+    // Set for one update when the song changes, so the progress bar jumps back instead of sliding.
+    in property <bool> np-jump;
+
+    // The windows above the bar are open (hovering the bar or Enter opens them).
+    in-out property <bool> expanded;
+    // Which side windows the user wants (Settings).
+    in property <bool> show-song: true;
+    in property <bool> show-queue: true;
+    in property <bool> show-volume: true;
+    in-out property <bool> settings-open;
+    // The window with the keyboard: "" the main window, or "song", "queue", "volume", "settings".
+    in-out property <string> active-window;
 
     in property <[Row]> rows;
     in-out property <int> selected: 0;
@@ -492,21 +595,24 @@ export component Popup inherits Window {
     in property <string> view-title;
     in property <string> view-meta;
 
-    // The menu right of the panel: "source", "song", "queue", "volume", "settings" or "" (closed).
-    // While it's open, the keyboard works in the menu.
-    in property <string> menu;
-    // Song menu: the playlist picker is showing in place of the actions.
-    in property <bool> menu-sub;
-    in property <string> menu-title;
-    in property <string> menu-meta;
-    in property <string> menu-status;
-    in property <[MenuRow]> menu-rows;
-    in-out property <int> menu-selected: 0;
-    property <bool> menu-open: root.menu != "";
-    property <bool> liked-source: !root.in-view && root.query == "" && root.tab == 2;
+    // Song window: actions for the playing song, or (song-sub) your playlists to add it to.
+    in property <[MenuRow]> song-rows;
+    in-out property <int> song-selected;
+    in property <bool> song-sub;
+    in property <string> song-status;
+    // Queue window.
+    in property <[MenuRow]> queue-rows;
+    in-out property <int> queue-selected;
+    in property <string> queue-meta;
+    in property <string> queue-status;
+    // Settings window.
+    in property <[MenuRow]> settings-rows;
+    in-out property <int> settings-selected;
+
     property <bool> in-view: root.view-title != "";
     property <int> selected-kind: root.rows.length == 0 ? -1 : root.rows[root.selected].kind;
     property <bool> selected-opens: root.selected-kind >= 1 && root.selected-kind <= 4;
+    property <bool> liked-source: !root.in-view && root.query == "" && root.tab == 2;
 
     callback query-edited(string);
     callback activate(int, bool);
@@ -517,10 +623,12 @@ export component Popup inherits Window {
     callback skip(bool);
     callback switch-tab(int);
     callback switch-search-tab(int);
-    // Dock boxes and their keys: open that menu, or close it if it's open ("" closes).
-    callback toggle-menu(string);
-    callback menu-activate(int);
-    callback menu-back();
+    // The windows above the bar just opened: load what they show.
+    callback opened();
+    // A row in a side window: ("song" | "queue" | "settings", index).
+    callback menu-activate(string, int);
+    // Song window: from the playlist picker back to the actions.
+    callback song-back();
     callback change-volume(int);
     // A new volume picked on the volume bar (np-volume is already set).
     callback set-volume(int);
@@ -543,6 +651,16 @@ export component Popup inherits Window {
         root.move(i);
     }
 
+    public function reset-menu(pane: string) {
+        if (pane == "song") {
+            song-list.reset();
+        } else if (pane == "queue") {
+            queue-list.reset();
+        } else {
+            settings-list.reset();
+        }
+    }
+
     function move(delta: int) {
         if (root.rows.length == 0) { return; }
         root.selected = Math.clamp(root.selected + delta, 0, root.rows.length - 1);
@@ -554,166 +672,381 @@ export component Popup inherits Window {
         }
     }
 
-    public function select-menu-index(i: int) {
-        root.menu-selected = 0;
-        root.move-menu(i);
+    // Opens the windows above the bar, with the keyboard in the search.
+    public function expand() {
+        if (!root.expanded) {
+            root.expanded = true;
+            root.opened();
+        }
+        search.focus();
     }
 
-    function move-menu(delta: int) {
-        if (root.menu-rows.length == 0) { return; }
-        root.menu-selected = Math.clamp(root.menu-selected + delta, 0, root.menu-rows.length - 1);
-        let top = root.menu-selected * root.menu-step;
-        if (top < -menu-flick.content-y) {
-            menu-flick.content-y = -top;
-        } else if (top + root.menu-row-h > -menu-flick.content-y + menu-flick.height) {
-            menu-flick.content-y = -(top + root.menu-row-h - menu-flick.height);
+    // Gives a side window the keyboard (opening the windows first), or back to the main one.
+    function focus-window(name: string) {
+        root.expand();
+        root.active-window = root.active-window == name ? "" : name;
+    }
+
+    function toggle-settings() {
+        root.expand();
+        root.settings-open = !root.settings-open;
+        root.active-window = root.settings-open ? "settings" : "";
+    }
+
+    // Shown once the window is up, so the bar fades in instead of popping.
+    property <bool> appeared;
+    init => {
+        root.appeared = true;
+        if (root.expanded) {
+            search.focus();
+        } else {
+            keys.focus();
         }
     }
+    property <bool> windows-shown: root.appeared && root.expanded;
 
-    forward-focus: search;
+    // Where everything goes: the windows in a row, centred, the bar under them as wide.
+    property <length> song-span: root.show-song ? Theme.menu-w + Theme.gap : 0px;
+    property <length> queue-span: root.show-queue ? Theme.menu-w + Theme.gap : 0px;
+    property <length> volume-span: root.show-volume ? Theme.volume-w + Theme.gap : 0px;
+    property <length> settings-span: root.settings-open ? Theme.gap + Theme.menu-w : 0px;
+    property <length> group-w: root.song-span + root.queue-span + root.volume-span + Theme.main-w + root.settings-span;
+    property <length> group-x: (root.width - root.group-w) / 2;
+    property <length> main-x: root.group-x + root.song-span + root.queue-span + root.volume-span;
+    property <length> top: Theme.margin;
+    property <length> bar-y: Theme.margin + Theme.main-h + Theme.gap;
 
-    // The window is see-through around the panel and dock. A click on the empty part
-    // closes Pluck, like clicking outside a menu.
+    // The see-through area around the windows: a click there closes Pluck, like clicking
+    // outside a menu.
     TouchArea {
         clicked => { root.dismiss(); }
     }
 
-    // The menu right of the panel (Lukas's design): a dock box opens it, sliding out from
-    // behind the panel's right edge; another box swaps what it shows; the same box or Esc
-    // closes it. Queue, Volume and the playlist picker are as tall as the panel, the others
-    // only as tall as what they show.
-    property <string> shown-menu;
-    changed menu => {
-        if (root.menu != "") {
-            root.shown-menu = root.menu;
-            menu-flick.content-y = 0;
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            // Anywhere: playback and volume, and the window keys.
+            if (event.modifiers.control && event.text == " ") {
+                root.toggle-play();
+                return accept;
+            }
+            if (event.modifiers.control && event.text == Key.RightArrow) {
+                root.skip(true);
+                return accept;
+            }
+            if (event.modifiers.control && event.text == Key.LeftArrow) {
+                root.skip(false);
+                return accept;
+            }
+            if (event.modifiers.control && event.text == Key.UpArrow) {
+                root.change-volume(1);
+                return accept;
+            }
+            if (event.modifiers.control && event.text == Key.DownArrow) {
+                root.change-volume(-1);
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "q" || event.text == "Q")) {
+                if (root.show-queue) { root.focus-window("queue"); }
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "l" || event.text == "L")) {
+                if (root.show-song) { root.focus-window("song"); }
+                return accept;
+            }
+            if (event.modifiers.control && event.text == ",") {
+                root.toggle-settings();
+                return accept;
+            }
+
+            // Only the bar is open: Enter (or an arrow) opens the windows, Space plays/pauses.
+            if (!root.expanded) {
+                if (event.text == Key.Escape) {
+                    root.dismiss();
+                } else if (event.text == Key.Return || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    root.expand();
+                } else if (event.text == " ") {
+                    root.toggle-play();
+                }
+                return accept;
+            }
+
+            // A side window has the keyboard.
+            if (root.active-window != "" && !event.modifiers.control) {
+                if (event.text == Key.Escape) {
+                    if (root.active-window == "song" && root.song-sub) {
+                        root.song-back();
+                    } else {
+                        if (root.active-window == "settings") { root.settings-open = false; }
+                        root.active-window = "";
+                    }
+                    return accept;
+                }
+                if (event.text == Key.DownArrow || event.text == Key.UpArrow
+                    || event.text == Key.PageDown || event.text == Key.PageUp) {
+                    let up = event.text == Key.UpArrow || event.text == Key.PageUp;
+                    let n = (up ? -1 : 1) * (event.text == Key.PageUp || event.text == Key.PageDown ? 6 : 1);
+                    if (root.active-window == "volume") {
+                        root.change-volume(up ? 1 : -1);
+                    } else if (root.active-window == "song") {
+                        song-list.move(n);
+                    } else if (root.active-window == "queue") {
+                        queue-list.move(n);
+                    } else {
+                        settings-list.move(n);
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == Key.RightArrow) {
+                    if (root.active-window == "song" && root.song-rows.length > 0
+                        && (event.text == Key.Return || root.song-rows[root.song-selected].chevron)) {
+                        root.menu-activate("song", root.song-selected);
+                    } else if (root.active-window == "queue" && root.queue-rows.length > 0 && event.text == Key.Return) {
+                        root.menu-activate("queue", root.queue-selected);
+                    } else if (root.active-window == "settings" && root.settings-rows.length > 0 && event.text == Key.Return) {
+                        root.menu-activate("settings", root.settings-selected);
+                    }
+                    return accept;
+                }
+                if (root.active-window == "song" && root.song-sub && (event.text == Key.LeftArrow || event.text == Key.Backspace)) {
+                    root.song-back();
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow || event.text == Key.Tab || event.text == Key.Backtab) {
+                    return accept;
+                }
+                // Anything else (typing): back to the main window, and the key goes to the search.
+                root.active-window = "";
+                return reject;
+            }
+
+            // The main window.
+            if (event.text == Key.Escape) {
+                if (root.in-view) {
+                    root.back();
+                } else {
+                    root.dismiss();
+                }
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.move(-1);
+                return accept;
+            }
+            if (event.text == Key.PageDown) {
+                root.move(6);
+                return accept;
+            }
+            if (event.text == Key.PageUp) {
+                root.move(-6);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                if (event.modifiers.control) {
+                    root.play-context(root.selected);
+                } else {
+                    root.activate(root.selected, event.modifiers.shift);
+                }
+                return accept;
+            }
+            if (root.query == "" && root.selected-opens && event.text == Key.RightArrow) {
+                root.activate(root.selected, false);
+                return accept;
+            }
+            if (root.query == "" && root.in-view && (event.text == Key.LeftArrow || event.text == Key.Backspace)) {
+                root.back();
+                return accept;
+            }
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                // Shift+Tab arrives as Tab with shift held, not as Backtab.
+                let back = event.text == Key.Backtab || event.modifiers.shift;
+                if (root.in-view) {
+                } else if (root.query == "") {
+                    root.switch-tab(Math.mod(root.tab + (back ? 2 : 1), 3));
+                } else {
+                    root.switch-search-tab(Math.mod(root.search-tab + (back ? 2 : 1), 3));
+                }
+                return accept;
+            }
+            reject
         }
-    }
-    property <bool> menu-full: root.shown-menu == "queue" || root.shown-menu == "volume" || root.menu-sub;
-    property <bool> menu-songs: root.shown-menu == "queue" || root.menu-sub;
-    property <length> menu-row-h: root.menu-songs ? Theme.row-h : 44px;
-    property <length> menu-step: root.menu-row-h + 2px;
-    menu-box := Rectangle {
-        x: root.menu-open ? Theme.panel-x + 680px + Theme.float-gap : Theme.panel-x + 680px - Theme.menu-w;
-        animate x { duration: 220ms; easing: ease-out; }
-        y: Theme.panel-y;
-        width: Theme.menu-w;
-        height: root.menu-full ? 540px : Math.min(540px, menu-layout.preferred-height);
-        opacity: root.menu-open ? 1 : 0;
-        animate opacity { duration: 160ms; }
-        border-radius: 14px;
-        background: Theme.bg;
-        border-width: 1px;
-        border-color: #ffffff14;
-        drop-shadow-blur: 16px;
-        drop-shadow-offset-y: 6px;
-        drop-shadow-color: #00000066;
-        clip: true;
-        // Clicks on the menu's empty spots stop here instead of closing Pluck.
-        TouchArea { enabled: root.menu-open; }
 
-        menu-layout := VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+        // ---- Song window ----
+        Win {
+            x: root.group-x;
+            y: root.top + (root.windows-shown ? 0px : 10px);
+            width: Theme.menu-w;
+            height: Theme.main-h;
+            opacity: root.windows-shown && root.show-song ? 1 : 0;
+            visible: self.opacity > 0.01;
+            animate opacity, y { duration: 200ms; delay: 40ms; easing: ease-out; }
+            animate x { duration: 160ms; easing: ease-out; }
+            focused: root.active-window == "song";
+            focus-me => { root.active-window = "song"; }
 
-            HorizontalLayout {
-                height: 24px;
-                spacing: 6px;
-                if root.menu-sub: IconButton {
-                    icon: Icons.chevron-left;
-                    filled: false;
-                    size: 24px;
-                    tint: Theme.dim;
-                    clicked => { root.menu-back(); }
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.menu-title;
-                    font-size: 14px;
-                    font-weight: 600;
-                    color: Theme.text;
-                    overflow: elide;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.menu-meta;
-                    font-size: 11px;
-                    font-weight: 500;
-                    color: Theme.faint;
-                    vertical-alignment: center;
-                }
-            }
-
-            // Song: the playing song on top.
-            if root.shown-menu == "song" && !root.menu-sub && root.np-visible: HorizontalLayout {
+            VerticalLayout {
+                padding: 16px;
                 spacing: 12px;
-                padding-bottom: 2px;
+
+                if root.song-sub: WinHeader {
+                    title: "Add to playlist";
+                    back: true;
+                    back-clicked => { root.song-back(); }
+                }
+
+                // The playing song, big.
+                if !root.song-sub && root.np-visible: VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Cover {
+                            width: 210px;
+                            height: 210px;
+                            border-radius: Theme.radius-sm;
+                            art: root.np-art;
+                            has-art: root.has-np-art;
+                            kind: 0;
+                            accent: root.accent;
+                            icon-size: 32px;
+                        }
+                    }
+                    VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 3px;
+                        Text {
+                            text: root.np-title;
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            overflow: elide;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.np-artist;
+                            font-size: 12px;
+                            color: Theme.dim;
+                            overflow: elide;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                if !root.np-visible && !root.song-sub: Empty {
+                    vertical-stretch: 1;
+                    icon: Icons.music;
+                    text: "Nothing is playing.";
+                }
+
+                song-list := MenuList {
+                    // The actions take the room they need; the playlist picker fills the window.
+                    vertical-stretch: root.song-sub ? 1 : 0;
+                    min-height: root.song-sub ? 0px : Math.max(0, root.song-rows.length * 46px - 2px);
+                    rows: root.song-rows;
+                    selected <=> root.song-selected;
+                    focused: root.active-window == "song";
+                    accent: root.accent;
+                    row-h: root.song-sub ? Theme.row-h : 44px;
+                    activate(i) => {
+                        root.active-window = "song";
+                        root.menu-activate("song", i);
+                    }
+                }
+                if !root.song-sub && root.np-visible: Rectangle { vertical-stretch: 1; }
+                if root.song-sub && root.song-status != "" && root.song-rows.length == 0: Text {
+                    text: root.song-status;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    height: 20px;
+                    spacing: 14px;
+                    opacity: root.active-window == "song" ? 1 : 0;
+                    animate opacity { duration: 140ms; }
+                    Hint { key: "Enter"; label: root.song-sub ? "Add" : "Pick"; }
+                    Hint { key: "Esc"; label: "Back"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        // ---- Queue window ----
+        Win {
+            x: root.group-x + root.song-span;
+            y: root.top + (root.windows-shown ? 0px : 10px);
+            width: Theme.menu-w;
+            height: Theme.main-h;
+            opacity: root.windows-shown && root.show-queue ? 1 : 0;
+            visible: self.opacity > 0.01;
+            animate opacity, y { duration: 200ms; delay: 70ms; easing: ease-out; }
+            animate x { duration: 160ms; easing: ease-out; }
+            focused: root.active-window == "queue";
+            focus-me => { root.active-window = "queue"; }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                WinHeader {
+                    title: "Up next";
+                    meta: root.queue-meta;
+                }
                 Rectangle {
-                    width: 64px;
-                    height: 64px;
-                    border-radius: 8px;
-                    clip: true;
-                    background: #ffffff0f;
-                    if root.has-np-art: Image {
-                        source: root.np-art;
-                        width: parent.width;
-                        height: parent.height;
-                        image-fit: cover;
+                    vertical-stretch: 1;
+                    queue-list := MenuList {
+                        rows: root.queue-rows;
+                        selected <=> root.queue-selected;
+                        focused: root.active-window == "queue";
+                        accent: root.accent;
+                        row-h: Theme.row-h;
+                        activate(i) => {
+                            root.active-window = "queue";
+                            root.menu-activate("queue", i);
+                        }
                     }
-                    if !root.has-np-art: Icon {
-                        icon: Icons.music;
-                        tint: Theme.faint;
-                        width: 18px;
-                        height: 18px;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 3px;
-                    horizontal-stretch: 1;
-                    Text {
-                        text: root.np-title;
-                        font-size: 14px;
-                        font-weight: 600;
-                        color: Theme.text;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: root.np-artist;
-                        font-size: 12px;
-                        color: Theme.dim;
-                        overflow: elide;
+                    if root.queue-rows.length == 0 && root.queue-status != "": Empty {
+                        width: parent.width - 24px;
+                        icon: Icons.list-end;
+                        text: root.queue-status;
                     }
                 }
+                HorizontalLayout {
+                    height: 20px;
+                    spacing: 14px;
+                    opacity: root.active-window == "queue" ? 1 : 0;
+                    animate opacity { duration: 140ms; }
+                    Hint { key: "Enter"; label: "Skip to"; }
+                    Hint { key: "Esc"; label: "Back"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
             }
+        }
 
-            // Queue: what plays now, then what's next.
-            if root.shown-menu == "queue" && root.np-visible: Text {
-                text: "Now playing";
-                font-size: 11px;
-                font-weight: 500;
-                color: Theme.faint;
-            }
-            if root.shown-menu == "queue" && root.np-visible: RowItem {
-                height: Theme.row-h;
-                data: { title: root.np-title, subtitle: root.np-artist, meta: "", art: root.np-art, has-art: root.has-np-art, kind: 0 };
-                selected: false;
-                accent: root.accent;
-            }
-            if root.shown-menu == "queue": Text {
-                text: "Up next";
-                font-size: 11px;
-                font-weight: 500;
-                color: Theme.faint;
-            }
+        // ---- Volume window: one slim bar, filled from the bottom ----
+        Win {
+            x: root.group-x + root.song-span + root.queue-span;
+            y: root.top + (root.windows-shown ? 0px : 10px);
+            width: Theme.volume-w;
+            height: Theme.main-h;
+            opacity: root.windows-shown && root.show-volume ? 1 : 0;
+            visible: self.opacity > 0.01;
+            animate opacity, y { duration: 200ms; delay: 100ms; easing: ease-out; }
+            animate x { duration: 160ms; easing: ease-out; }
+            focused: root.active-window == "volume";
+            focus-me => { root.active-window = "volume"; }
 
-            // Volume: one big bar, filled from the bottom. Click or drag to set it, scroll
-            // over it (or Up / Down) to step it.
-            if root.shown-menu == "volume": Rectangle {
-                vertical-stretch: 1;
-                border-radius: 12px;
+            Rectangle {
+                x: 10px;
+                y: 10px;
+                width: parent.width - 20px;
+                height: parent.height - 20px;
+                border-radius: Theme.radius-sm;
                 clip: true;
-                background: #ffffff0d;
+                background: Theme.muted;
                 // Dimmed while the player can't change volume (or nothing is playing).
                 opacity: root.np-has-volume ? 1 : 0.45;
                 Rectangle {
@@ -721,31 +1054,33 @@ export component Popup inherits Window {
                     width: parent.width;
                     height: parent.height * Math.clamp(root.np-volume, 0, 100) / 100;
                     y: parent.height - self.height;
-                    background: root.accent;
+                    background: @linear-gradient(0deg, root.accent 0%, root.accent.with-alpha(0.7) 100%);
                     animate height { duration: 120ms; easing: ease-out; }
                 }
                 Text {
-                    x: 18px;
                     y: 14px;
-                    text: root.np-has-volume ? root.np-volume + "%" : "No volume";
-                    font-size: root.np-has-volume ? 28px : 14px;
+                    width: parent.width;
+                    text: root.np-has-volume ? "\{root.np-volume}" : "–";
+                    font-size: 17px;
                     font-weight: 600;
+                    horizontal-alignment: center;
                     // Dark once the fill reaches the number.
-                    color: root.np-volume >= 88 ? Theme.bg : Theme.text;
+                    color: root.np-volume >= 92 ? Theme.primary-fg : Theme.text;
                 }
                 Icon {
-                    x: 18px;
-                    y: parent.height - 38px;
-                    width: 20px;
-                    height: 20px;
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - 34px;
+                    width: 18px;
+                    height: 18px;
                     icon: root.np-volume == 0 || !root.np-has-volume ? Icons.volume-x : Icons.volume;
-                    tint: root.np-volume >= 8 ? Theme.bg : Theme.dim;
+                    tint: root.np-volume >= 8 ? Theme.primary-fg : Theme.dim;
                 }
-                vol-ta := TouchArea {
-                    enabled: root.np-has-volume && root.menu-open;
+                TouchArea {
+                    enabled: root.np-has-volume && root.windows-shown;
                     mouse-cursor: pointer;
                     pointer-event(e) => {
                         if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                            root.active-window = "volume";
                             root.pick-volume(self.mouse-y, self.height);
                         }
                     }
@@ -764,238 +1099,31 @@ export component Popup inherits Window {
                     }
                 }
             }
+        }
 
-            // The rows: actions, settings, the queue or playlists.
+        // ---- Main window: search and the list ----
+        Win {
+            x: root.main-x;
+            y: root.top + (root.windows-shown ? 0px : 10px);
+            width: Theme.main-w;
+            height: Theme.main-h;
+            opacity: root.windows-shown ? 1 : 0;
+            visible: self.opacity > 0.01;
+            animate opacity, y { duration: 200ms; delay: 0ms; easing: ease-out; }
+            animate x { duration: 160ms; easing: ease-out; }
+            focused: root.active-window == "" && (root.show-song || root.show-queue || root.show-volume || root.settings-open);
+            focus-me => { root.active-window = ""; }
+
+            // Ambient light from the current cover, fading into the background.
+            if root.has-glow: Image {
+                source: root.glow;
+                width: parent.width;
+                height: parent.height;
+                image-fit: cover;
+                opacity: 0.35;
+            }
             Rectangle {
-                visible: root.shown-menu != "volume";
-                vertical-stretch: root.menu-full && root.shown-menu != "volume" ? 1 : 0;
-                preferred-height: root.menu-rows.length == 0 || root.shown-menu == "volume" ? 0px : root.menu-rows.length * root.menu-step - 2px;
-                min-height: root.menu-full ? 0px : self.preferred-height;
-                menu-flick := Flickable {
-                    content-height: root.menu-rows.length * root.menu-step;
-                    for row[i] in root.menu-rows: Rectangle {
-                        y: i * root.menu-step;
-                        width: menu-flick.width;
-                        height: root.menu-row-h;
-                        if row.kind == 1: RowItem {
-                            width: parent.width;
-                            height: parent.height;
-                            data: { title: row.title, subtitle: row.subtitle, meta: row.value, art: row.art, has-art: row.has-art, kind: 0 };
-                            selected: i == root.menu-selected;
-                            accent: root.accent;
-                            clicked => {
-                                root.menu-selected = i;
-                                root.menu-activate(i);
-                            }
-                        }
-                        if row.kind != 1: MenuItem {
-                            width: parent.width;
-                            height: parent.height;
-                            data: row;
-                            selected: i == root.menu-selected;
-                            accent: root.accent;
-                            clicked => {
-                                root.menu-selected = i;
-                                root.menu-activate(i);
-                            }
-                        }
-                    }
-                }
-                if root.menu-full && root.menu-status != "" && root.menu-rows.length == 0: Text {
-                    width: parent.width - 20px;
-                    text: root.menu-status;
-                    color: Theme.dim;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-            if !root.menu-full && root.menu-status != "" && root.menu-rows.length == 0: Text {
-                text: root.menu-status;
-                color: Theme.dim;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-
-            HorizontalLayout {
-                height: 20px;
-                spacing: 14px;
-                if root.shown-menu != "volume" && root.menu-rows.length > 0: Hint {
-                    key: "Enter";
-                    label: root.menu-sub ? "Add"
-                        : root.shown-menu == "queue" ? "Skip to"
-                        : root.shown-menu == "settings" ? "Change"
-                        : root.shown-menu == "source" ? "Show" : "Pick";
-                }
-                if root.shown-menu == "volume": Hint { key: "Up / Down"; label: "Louder / quieter"; }
-                Hint { key: "Esc"; label: root.menu-sub ? "Back" : "Back to list"; }
-                Rectangle { horizontal-stretch: 1; }
-            }
-        }
-    }
-
-    // The panel's shadow (niri's would wrap the whole see-through window).
-    Rectangle {
-        x: Theme.panel-x;
-        y: Theme.panel-y;
-        width: 680px;
-        height: 540px;
-        border-radius: 18px;
-        background: Theme.bg;
-        drop-shadow-blur: 30px;
-        drop-shadow-offset-y: 10px;
-        drop-shadow-color: #00000080;
-    }
-
-    panel := Rectangle {
-        x: Theme.panel-x;
-        y: Theme.panel-y;
-        width: 680px;
-        height: 540px;
-        border-radius: 18px;
-        clip: true;
-        background: Theme.bg;
-        // Clicks on empty spots of the panel stop here instead of closing Pluck.
-        TouchArea {}
-
-        // Ambient light from the current cover, fading into the background.
-        if root.has-glow: Image {
-            source: root.glow;
-            width: parent.width;
-            height: parent.height;
-            image-fit: cover;
-            opacity: 0.55;
-        }
-        Rectangle {
-            background: @linear-gradient(180deg, #0b0c0f55 0%, #0b0c0fd9 38%, #0b0c0f 70%);
-        }
-
-        keys := FocusScope {
-            capture-key-pressed(event) => {
-                if (event.modifiers.control && (event.text == "q" || event.text == "Q")) {
-                    root.toggle-menu("queue");
-                    return accept;
-                }
-                if (event.modifiers.control && event.text == ",") {
-                    root.toggle-menu("settings");
-                    return accept;
-                }
-                if (root.menu-open && !event.modifiers.control) {
-                    if (event.text == Key.Escape) {
-                        if (root.menu-sub) {
-                            root.menu-back();
-                        } else {
-                            root.toggle-menu("");
-                        }
-                        return accept;
-                    }
-                    if (event.text == Key.DownArrow || event.text == Key.UpArrow
-                        || event.text == Key.PageDown || event.text == Key.PageUp) {
-                        let up = event.text == Key.UpArrow || event.text == Key.PageUp;
-                        let page = event.text == Key.PageUp || event.text == Key.PageDown;
-                        if (root.menu == "volume") {
-                            root.change-volume(up ? 1 : -1);
-                        } else {
-                            root.move-menu((up ? -1 : 1) * (page ? 6 : 1));
-                        }
-                        return accept;
-                    }
-                    if (event.text == Key.Return) {
-                        if (root.menu-rows.length > 0) {
-                            root.menu-activate(root.menu-selected);
-                        }
-                        return accept;
-                    }
-                    if (event.text == Key.RightArrow) {
-                        if (root.menu-rows.length > 0 && root.menu-rows[root.menu-selected].chevron) {
-                            root.menu-activate(root.menu-selected);
-                        }
-                        return accept;
-                    }
-                    if (root.menu-sub && (event.text == Key.LeftArrow || event.text == Key.Backspace)) {
-                        root.menu-back();
-                        return accept;
-                    }
-                    if (event.text == Key.LeftArrow || event.text == Key.Tab || event.text == Key.Backtab) {
-                        return accept;
-                    }
-                    // Anything else (typing): back to the list, and the key goes to the search.
-                    root.toggle-menu("");
-                    return reject;
-                }
-                if (event.text == Key.Escape) {
-                    if (root.in-view) {
-                        root.back();
-                    } else {
-                        root.dismiss();
-                    }
-                    return accept;
-                }
-                if (event.modifiers.control && event.text == Key.UpArrow) {
-                    root.change-volume(1);
-                    return accept;
-                }
-                if (event.modifiers.control && event.text == Key.DownArrow) {
-                    root.change-volume(-1);
-                    return accept;
-                }
-                if (event.text == Key.DownArrow) {
-                    root.move(1);
-                    return accept;
-                }
-                if (event.text == Key.UpArrow) {
-                    root.move(-1);
-                    return accept;
-                }
-                if (event.text == Key.PageDown) {
-                    root.move(6);
-                    return accept;
-                }
-                if (event.text == Key.PageUp) {
-                    root.move(-6);
-                    return accept;
-                }
-                if (event.text == Key.Return) {
-                    if (event.modifiers.control) {
-                        root.play-context(root.selected);
-                    } else {
-                        root.activate(root.selected, event.modifiers.shift);
-                    }
-                    return accept;
-                }
-                if (root.query == "" && root.selected-opens && event.text == Key.RightArrow) {
-                    root.activate(root.selected, false);
-                    return accept;
-                }
-                if (root.query == "" && root.in-view && (event.text == Key.LeftArrow || event.text == Key.Backspace)) {
-                    root.back();
-                    return accept;
-                }
-                if (event.text == Key.Tab || event.text == Key.Backtab) {
-                    // Shift+Tab arrives as Tab with shift held, not as Backtab.
-                    let back = event.text == Key.Backtab || event.modifiers.shift;
-                    if (root.in-view) {
-                    } else if (root.query == "") {
-                        root.switch-tab(Math.mod(root.tab + (back ? 2 : 1), 3));
-                    } else {
-                        root.switch-search-tab(Math.mod(root.search-tab + (back ? 2 : 1), 3));
-                    }
-                    return accept;
-                }
-                if (event.modifiers.control && event.text == " ") {
-                    root.toggle-play();
-                    return accept;
-                }
-                if (event.modifiers.control && event.text == Key.RightArrow) {
-                    root.skip(true);
-                    return accept;
-                }
-                if (event.modifiers.control && event.text == Key.LeftArrow) {
-                    root.skip(false);
-                    return accept;
-                }
-                reject
+                background: @linear-gradient(180deg, Theme.bg.with-alpha(0.4) 0%, Theme.bg.with-alpha(0.9) 35%, Theme.bg 65%);
             }
 
             VerticalLayout {
@@ -1004,16 +1132,15 @@ export component Popup inherits Window {
 
                 // Search
                 Rectangle {
-                    height: 54px;
-                    border-radius: 14px;
-                    background: #ffffff0c;
+                    height: 52px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.muted.with-alpha(0.55);
                     border-width: 1px;
-                    border-color: search.has-focus && !root.menu-open ? root.accent.with-alpha(0.5) : Theme.line;
-                    animate border-color { duration: 160ms; }
+                    border-color: Theme.border;
                     HorizontalLayout {
-                        padding-left: 18px;
-                        padding-right: 14px;
-                        spacing: 14px;
+                        padding-left: 16px;
+                        padding-right: 12px;
+                        spacing: 12px;
                         VerticalLayout {
                             alignment: center;
                             Icon {
@@ -1031,7 +1158,7 @@ export component Popup inherits Window {
                                 visible: root.query == "";
                                 text: root.in-view ? "Filter " + root.view-title : "Search songs, artists, albums";
                                 color: Theme.faint;
-                                font-size: 17px;
+                                font-size: 16px;
                                 overflow: elide;
                                 vertical-alignment: center;
                             }
@@ -1040,196 +1167,76 @@ export component Popup inherits Window {
                                 width: parent.width;
                                 text <=> root.query;
                                 single-line: true;
-                                font-size: 17px;
+                                font-size: 16px;
                                 color: Theme.text;
-                                selection-background-color: root.accent.with-alpha(0.4);
+                                selection-background-color: Theme.accent;
                                 vertical-alignment: center;
                                 edited => { root.query-edited(self.text); }
                             }
                         }
-                        VerticalLayout {
+                        if root.loading: VerticalLayout {
                             alignment: center;
-                            Key { label: "Esc"; }
-                        }
-                    }
-                }
-
-                // Now playing
-                if root.np-visible: Rectangle {
-                    height: 80px;
-                    border-radius: 14px;
-                    background: #ffffff09;
-                    border-width: 1px;
-                    border-color: #ffffff10;
-                    // Scroll anywhere on the card to change volume.
-                    TouchArea {
-                        scroll-event(e) => {
-                            if (e.delta-y > 0) {
-                                root.change-volume(1);
-                            } else if (e.delta-y < 0) {
-                                root.change-volume(-1);
-                            }
-                            accept
-                        }
-                    }
-                    HorizontalLayout {
-                        padding: 12px;
-                        spacing: 14px;
-                        Rectangle {
-                            width: 56px;
-                            height: 56px;
-                            border-radius: 10px;
-                            clip: true;
-                            background: #ffffff10;
-                            if root.has-np-art: Image {
-                                source: root.np-art;
-                                width: parent.width;
-                                height: parent.height;
-                                image-fit: cover;
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 4px;
-                            horizontal-stretch: 1;
                             Text {
-                                text: root.np-title;
-                                font-size: 15px;
-                                font-weight: 600;
-                                color: Theme.text;
-                                overflow: elide;
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: root.np-artist;
-                                    font-size: 12px;
-                                    color: Theme.dim;
-                                    overflow: elide;
-                                    vertical-alignment: center;
-                                }
-                                if root.np-device != "": DeviceChip {
-                                    name: root.np-device;
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 10px;
-                                padding-top: 4px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-                                    Rectangle {
-                                        height: 3px;
-                                        border-radius: 1.5px;
-                                        background: #ffffff16;
-                                        Rectangle {
-                                            x: 0;
-                                            width: parent.width * root.np-progress;
-                                            height: parent.height;
-                                            border-radius: 1.5px;
-                                            background: root.accent;
-                                            animate width { duration: 900ms; }
-                                        }
-                                    }
-                                }
-                                Text {
-                                    text: root.np-time;
-                                    font-size: 11px;
-                                    color: Theme.faint;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            HorizontalLayout {
-                                spacing: 4px;
-                                alignment: center;
-                                VerticalLayout {
-                                    alignment: center;
-                                    IconButton {
-                                        icon: Icons.prev;
-                                        tint: Theme.dim;
-                                        clicked => { root.skip(false); }
-                                    }
-                                }
-                                IconButton {
-                                    icon: root.np-playing ? Icons.pause : Icons.play;
-                                    size: 42px;
-                                    tint: Theme.bg;
-                                    fill-color: Theme.text;
-                                    clicked => { root.toggle-play(); }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    IconButton {
-                                        icon: Icons.next;
-                                        tint: Theme.dim;
-                                        clicked => { root.skip(true); }
-                                    }
-                                }
+                                text: "Loading…";
+                                font-size: 12px;
+                                color: Theme.faint;
                             }
                         }
                     }
                 }
 
-                // Section header
+                // Section header: source tabs, search tabs, or the open playlist.
                 HorizontalLayout {
-                    height: 26px;
+                    height: 28px;
                     spacing: 4px;
-                    // The source is picked in the dock; here it's just named.
-                    if !root.in-view && root.query == "": Text {
-                        text: root.tab == 1 ? "Playlists" : root.tab == 2 ? "Liked Songs" : "Recent";
-                        font-size: 12px;
-                        font-weight: 600;
-                        color: Theme.dim;
-                        vertical-alignment: center;
+                    if !root.in-view && root.query == "": Pill {
+                        label: "Recent";
+                        active: root.tab == 0;
+                        clicked => { root.switch-tab(0); }
+                    }
+                    if !root.in-view && root.query == "": Pill {
+                        label: "Playlists";
+                        active: root.tab == 1;
+                        clicked => { root.switch-tab(1); }
+                    }
+                    if !root.in-view && root.query == "": Pill {
+                        label: "Liked";
+                        active: root.tab == 2;
+                        clicked => { root.switch-tab(2); }
                     }
                     if !root.in-view && root.query != "": Pill {
                         label: "Songs";
                         active: root.search-tab == 0;
-                        accent: root.accent;
                         clicked => { root.switch-search-tab(0); }
                     }
                     if !root.in-view && root.query != "": Pill {
                         label: "Artists";
                         active: root.search-tab == 1;
-                        accent: root.accent;
                         clicked => { root.switch-search-tab(1); }
                     }
                     if !root.in-view && root.query != "": Pill {
                         label: "Albums";
                         active: root.search-tab == 2;
-                        accent: root.accent;
                         clicked => { root.switch-search-tab(2); }
                     }
                     if root.in-view: IconButton {
                         icon: Icons.chevron-left;
                         filled: false;
-                        size: 34px;
+                        size: 28px;
                         tint: Theme.dim;
                         clicked => { root.back(); }
                     }
                     if root.in-view: Text {
                         horizontal-stretch: 1;
                         text: root.view-meta == "" ? root.view-title : root.view-title + "  ·  " + root.view-meta;
-                        font-size: 13px;
+                        font-size: 14px;
                         font-weight: 600;
                         color: Theme.text;
                         overflow: elide;
                         vertical-alignment: center;
                     }
                     if !root.in-view: Rectangle { horizontal-stretch: 1; }
-                    if root.loading: Text {
-                        text: "Loading…";
-                        font-size: 11px;
-                        color: Theme.faint;
-                        vertical-alignment: center;
-                    }
                     if root.in-view: PlayPill {
-                        accent: root.accent;
                         clicked => { root.play-context(-1); }
                     }
                 }
@@ -1239,16 +1246,27 @@ export component Popup inherits Window {
                     vertical-stretch: 1;
                     flick := Flickable {
                         content-height: root.rows.length * Theme.row-h;
+                        // One highlight that slides to the selected row.
+                        Rectangle {
+                            visible: root.rows.length > 0 && root.active-window == "";
+                            y: root.selected * Theme.row-h;
+                            width: flick.width;
+                            height: Theme.row-h;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.muted;
+                            animate y { duration: 120ms; easing: ease-out; }
+                        }
                         for k in Math.min(root.visible-count, Math.max(0, root.rows.length - root.first-visible)): RowItem {
                             property <int> idx: root.first-visible + k;
                             y: self.idx * Theme.row-h;
                             width: flick.width;
                             height: Theme.row-h;
                             data: root.rows[self.idx];
-                            selected: self.idx == root.selected && !root.menu-open;
+                            selected: self.idx == root.selected && root.active-window == "";
+                            own-highlight: false;
                             accent: root.accent;
                             clicked => {
-                                root.toggle-menu("");
+                                root.active-window = "";
                                 root.selected = self.idx;
                                 root.activate(self.idx, false);
                             }
@@ -1257,6 +1275,12 @@ export component Popup inherits Window {
                                 root.play-context(self.idx);
                             }
                         }
+                    }
+                    // Rows fade out at the bottom instead of being cut off.
+                    Rectangle {
+                        y: parent.height - self.height;
+                        height: 28px;
+                        background: @linear-gradient(180deg, Theme.bg.with-alpha(0) 0%, Theme.bg 100%);
                     }
                     if root.status != "" && root.rows.length == 0: Text {
                         width: parent.width - 60px;
@@ -1269,10 +1293,12 @@ export component Popup inherits Window {
                     }
                 }
 
-                // Footer
+                // Footer: keys for what's selected (only while this window has the keyboard).
                 HorizontalLayout {
                     height: 22px;
                     spacing: 16px;
+                    opacity: root.active-window == "" ? 1 : 0.35;
+                    animate opacity { duration: 140ms; }
                     if root.selected-kind >= 0: Hint {
                         key: "Enter";
                         label: root.selected-kind == 0 ? "Play" : "Open";
@@ -1283,11 +1309,11 @@ export component Popup inherits Window {
                     }
                     if root.selected-kind == 0: Hint { key: "Shift Enter"; label: "Queue"; }
                     if root.in-view: Hint { key: "Esc"; label: "Back"; }
-                    if !root.in-view: Hint { key: "Tab"; label: root.query == "" ? "Switch source" : "Songs / Artists / Albums"; }
+                    if !root.in-view: Hint { key: "Tab"; label: root.query == "" ? "Source" : "Songs / Artists / Albums"; }
                     Rectangle { horizontal-stretch: 1; }
                     if root.status != "" && root.rows.length > 0: Text {
                         text: root.status;
-                        font-size: 11px;
+                        font-size: 12px;
                         color: Theme.dim;
                         overflow: elide;
                         vertical-alignment: center;
@@ -1295,57 +1321,148 @@ export component Popup inherits Window {
                 }
             }
         }
-    }
 
-    // The dock: each box opens its menu right of the panel. Source (top) names where the
-    // list comes from.
-    property <length> dock-x: Theme.panel-x - Theme.float-gap - Theme.dock-w;
-    // Five boxes from the panel's top edge to its bottom edge, evenly spaced.
-    property <length> dock-step: (540px - Theme.dock-h) / 4;
-    source-box := DockBox {
-        x: root.dock-x;
-        y: Theme.panel-y;
-        icon: root.tab == 1 ? Icons.list-music : root.tab == 2 ? Icons.heart : Icons.clock;
-        label: root.tab == 1 ? "Playlists" : root.tab == 2 ? "Liked" : "Recent";
-        active: root.menu == "source";
-        accent: root.accent;
-        clicked => { root.toggle-menu("source"); }
-    }
-    DockBox {
-        x: root.dock-x;
-        y: Theme.panel-y + root.dock-step;
-        icon: Icons.music;
-        label: "Song";
-        active: root.menu == "song";
-        accent: root.accent;
-        clicked => { root.toggle-menu("song"); }
-    }
-    DockBox {
-        x: root.dock-x;
-        y: Theme.panel-y + 2 * root.dock-step;
-        icon: Icons.list-end;
-        label: "Queue";
-        active: root.menu == "queue";
-        accent: root.accent;
-        clicked => { root.toggle-menu("queue"); }
-    }
-    DockBox {
-        x: root.dock-x;
-        y: Theme.panel-y + 3 * root.dock-step;
-        icon: Icons.volume;
-        label: "Volume";
-        active: root.menu == "volume";
-        accent: root.accent;
-        clicked => { root.toggle-menu("volume"); }
-    }
-    DockBox {
-        x: root.dock-x;
-        y: Theme.panel-y + 4 * root.dock-step;
-        icon: Icons.settings;
-        label: "Settings";
-        active: root.menu == "settings";
-        accent: root.accent;
-        clicked => { root.toggle-menu("settings"); }
+        // ---- Settings window (the gear in the bar) ----
+        Win {
+            x: root.main-x + Theme.main-w + Theme.gap;
+            y: root.top + (root.settings-open ? 0px : 10px);
+            opacity: root.windows-shown && root.settings-open ? 1 : 0;
+            visible: self.opacity > 0.01;
+            animate opacity, y { duration: 200ms; easing: ease-out; }
+            width: Theme.menu-w;
+            height: Theme.main-h;
+            focused: root.active-window == "settings";
+            focus-me => { root.active-window = "settings"; }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                WinHeader { title: "Settings"; }
+                settings-list := MenuList {
+                    vertical-stretch: 1;
+                    rows: root.settings-rows;
+                    selected <=> root.settings-selected;
+                    focused: root.active-window == "settings";
+                    accent: root.accent;
+                    activate(i) => {
+                        root.active-window = "settings";
+                        root.menu-activate("settings", i);
+                    }
+                }
+                HorizontalLayout {
+                    height: 20px;
+                    spacing: 14px;
+                    opacity: root.active-window == "settings" ? 1 : 0;
+                    animate opacity { duration: 140ms; }
+                    Hint { key: "Enter"; label: "Change"; }
+                    Hint { key: "Esc"; label: "Close"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        // ---- The bar: what the keybind opens. Hovering it opens the windows above. ----
+        bar := Win {
+            x: root.group-x;
+            y: root.bar-y + (root.appeared ? 0px : 8px);
+            width: root.group-w;
+            height: Theme.bar-h;
+            opacity: root.appeared ? 1 : 0;
+            animate opacity, y { duration: 180ms; easing: ease-out; }
+            animate x, width { duration: 160ms; easing: ease-out; }
+            focused: false;
+            // A hint of the cover's colour from the left.
+            Rectangle {
+                background: @linear-gradient(90deg, root.accent.with-alpha(0.14) 0%, root.accent.with-alpha(0) 45%);
+            }
+            hover := TouchArea {
+                changed has-hover => {
+                    if (self.has-hover) {
+                        root.expand();
+                    }
+                }
+                clicked => { root.expand(); }
+            }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: root.np-playing ? Icons.pause : Icons.play;
+                        size: 40px;
+                        tint: Theme.primary-fg;
+                        fill-color: Theme.primary;
+                        enabled: root.np-visible;
+                        clicked => { root.toggle-play(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    max-width: 340px;
+                    Text {
+                        text: root.np-visible ? root.np-title : "Nothing playing";
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.np-visible ? root.np-artist : "Hover here or press Enter to pick a song";
+                        font-size: 12px;
+                        color: Theme.dim;
+                        overflow: elide;
+                    }
+                }
+                if root.np-visible: Text {
+                    text: root.np-elapsed;
+                    font-family: "Geist Mono";
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        visible: root.np-visible;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Theme.muted;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * root.np-progress;
+                            height: parent.height;
+                            border-radius: 2px;
+                            background: root.accent;
+                            animate width { duration: root.np-jump ? 0ms : 900ms; }
+                        }
+                    }
+                }
+                if root.np-visible: Text {
+                    text: root.np-length;
+                    font-family: "Geist Mono";
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.settings;
+                        filled: false;
+                        size: 36px;
+                        radius: Theme.radius-sm - 2px;
+                        tint: root.settings-open ? Theme.text : Theme.dim;
+                        fill-color: root.settings-open ? Theme.muted : transparent;
+                        clicked => { root.toggle-settings(); }
+                    }
+                }
+            }
+        }
     }
 
     function pick-volume(y: length, h: length) {

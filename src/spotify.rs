@@ -53,7 +53,6 @@ pub struct Playback {
     pub artist_link: Option<(String, String)>,
     pub title: String,
     pub artist: String,
-    pub device: String,
     pub art_url: Option<String>,
     pub is_playing: bool,
     pub progress_ms: u64,
@@ -413,7 +412,6 @@ impl Api {
             title: item["name"].as_str().unwrap_or("").into(),
             artist: artists(item)
                 .unwrap_or_else(|| item["show"]["name"].as_str().unwrap_or("").into()),
-            device: v["device"]["name"].as_str().unwrap_or("").into(),
             art_url: pick_image(art, 160),
             is_playing: v["is_playing"].as_bool().unwrap_or(false),
             progress_ms: v["progress_ms"].as_u64().unwrap_or(0),
