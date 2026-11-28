@@ -1,8 +1,8 @@
 //! The popup: connects the Slint window to the Spotify API on worker threads.
 
 use crate::settings::Settings;
-use crate::spotify::{Action, Api, DeviceKind, Item, Playback, SearchResults, fmt_time};
-use crate::{Popup, Row};
+use crate::spotify::{Action, Api, Item, Playback, SearchResults, fmt_time};
+use crate::{MenuRow, Popup, Row};
 use image::RgbaImage;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::{Cell, RefCell};
@@ -15,11 +15,6 @@ use std::time::Duration;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 const LIKED: &str = "spotify:collection";
-/// Not Spotify URIs: the views behind the dock boxes.
-const DEVICES: &str = "pluck:devices";
-const QUEUE: &str = "pluck:queue";
-const SETTINGS: &str = "pluck:settings";
-const DOCK_VIEWS: [&str; 3] = [DEVICES, QUEUE, SETTINGS];
 /// Rows we fetch covers for right after a list appears (about one screen).
 const FIRST_SCREEN: usize = 14;
 
@@ -27,9 +22,30 @@ const FIRST_SCREEN: usize = 14;
 static LIST_GEN: AtomicU64 = AtomicU64::new(0);
 /// Bumped on every volume key, so only the last one is sent.
 static VOL_GEN: AtomicU64 = AtomicU64::new(0);
+/// Bumped every time the menu changes, so late results for an old menu are dropped.
+static MENU_GEN: AtomicU64 = AtomicU64::new(0);
 static ART_CACHE: OnceLock<Mutex<HashMap<String, Pixels>>> = OnceLock::new();
+/// The Spotify client, for code that runs without one at hand (new songs reopen the Song menu).
+static API: OnceLock<Arc<Api>> = OnceLock::new();
 
-/// An opened playlist, album, artist or the device list. Views stack (artist → album).
+/// What a row of the menu right of the panel does.
+#[derive(Clone)]
+enum MenuAction {
+    /// Song menu: like the playing song, or take it out of Liked Songs.
+    Like,
+    /// Song menu: show your playlists in place of the actions.
+    PickPlaylist,
+    /// Song menu: open the playing song's album or artist in the panel (URI, name).
+    Open(String, String),
+    /// Playlist picker: add the playing song to this playlist (URI, name).
+    AddTo(String, String),
+    /// Queue: skip forward this many songs.
+    Skip(usize),
+    /// Settings: step this setting to its next value.
+    Setting(&'static str),
+}
+
+/// An opened playlist, album or artist. Views stack (artist → album).
 struct View {
     uri: String,
     title: String,
@@ -52,6 +68,12 @@ thread_local! {
     static ART_ASKED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     static PROGRESS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static PREFS: RefCell<Settings> = RefCell::new(Settings::load());
+    /// What the menu's rows do, row for row.
+    static MENU: RefCell<Vec<MenuAction>> = const { RefCell::new(Vec::new()) };
+    /// The playing song, for the Song menu.
+    static NOW: RefCell<Option<Playback>> = const { RefCell::new(None) };
+    /// Whether the playing song is liked (None: not known yet).
+    static NOW_LIKED: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
@@ -68,6 +90,7 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             return ui.run();
         }
     };
+    let _ = API.set(api.clone());
 
     // Typing: filters an open playlist locally, otherwise searches Spotify (debounced).
     {
@@ -169,55 +192,8 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             let Some(item) = shown(index) else { return };
             match (&item.action, queue) {
                 (Action::Context(uri), false) => open_view(&ui, &api, uri.clone(), item.title.clone()),
-                (Action::Context(_) | Action::Device { .. } | Action::QueueSkip(_), true) => {
-                    ui.set_status("Only songs can be queued.".into())
-                }
-                (Action::Setting(key), _) => {
-                    PREFS.with(|p| {
-                        let mut p = p.borrow_mut();
-                        p.step(key);
-                        if let Err(e) = p.save() {
-                            ui.set_status(e.into());
-                        }
-                    });
-                    let items = PREFS.with(|p| settings_items(&p.borrow()));
-                    VIEWS.with(|v| {
-                        if let Some(v) = v.borrow_mut().last_mut() {
-                            v.items = items.clone();
-                        }
-                    });
-                    show_items_now(&ui, LIST_GEN.fetch_add(1, Ordering::SeqCst) + 1, items);
-                    ui.invoke_select_index(index);
-                }
-                (Action::QueueSkip(n), false) => {
-                    let n = *n;
-                    run_action(&weak, &api, true, move |api| api.skip_n(n).map(|_| ""));
-                }
-                (Action::Device { id, .. }, false) => {
-                    let (id, name, play) = (id.clone(), item.title.clone(), ui.get_np_playing());
-                    let weak = weak.clone();
-                    let api = api.clone();
-                    ui.set_loading(true);
-                    std::thread::spawn(move || {
-                        let result = api.transfer(&id, play);
-                        let _ = weak.upgrade_in_event_loop(move |ui| {
-                            ui.set_loading(false);
-                            match result {
-                                Ok(()) => {
-                                    if top_uri().as_deref() == Some(DEVICES) {
-                                        ui.invoke_back();
-                                    }
-                                    let verb = if play { "Playing on" } else { "Now using" };
-                                    ui.set_status(format!("{verb} {name}").into());
-                                }
-                                Err(e) => ui.set_status(e.into()),
-                            }
-                        });
-                        // Spotify takes a moment to report the new device.
-                        std::thread::sleep(Duration::from_millis(600));
-                        refresh_playback(&weak, &api);
-                    });
-                }
+                (Action::Context(_), true) => ui.set_status("Only songs can be queued.".into()),
+                (Action::QueueSkip(_), _) => {}
                 (Action::Track { uri, .. }, true) => {
                     let uri = uri.clone();
                     run_action(&weak, &api, false, move |api| api.queue(&uri).map(|_| "Added to queue"));
@@ -249,7 +225,6 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             }
             let open = VIEWS.with(|v| v.borrow().last().map(|v| (v.uri.clone(), track_uris(&v.items))));
             let action = match (open, shown(index)) {
-                (Some((uri, _)), _) if DOCK_VIEWS.contains(&uri.as_str()) => return,
                 (Some((uri, uris)), _) if uri == LIKED => {
                     return run_action(&weak, &api, true, move |api| api.play_uris(&uris).map(|_| ""));
                 }
@@ -272,32 +247,44 @@ pub fn run(api: Result<Arc<Api>, String>) -> Result<(), slint::PlatformError> {
             });
             ui.set_view_title(title.into());
             ui.set_view_meta(meta.into());
-            show_top_view(&ui);
             ui.set_query(view.prev_query.into());
             show_items_now(&ui, generation, view.prev_items);
             ui.invoke_select_index(view.prev_selected);
         });
     }
 
+    // Dock boxes (and Ctrl+Q / Ctrl+,): open that menu right of the panel, or close it if
+    // it's the one open. "" closes whatever is open.
     {
         let weak = ui.as_weak();
         let api = api.clone();
-        // Dock boxes (and Ctrl+D / Ctrl+Q / Ctrl+,): open their view, or close it if it's open.
-        // One dock view at a time: opening another replaces it.
-        ui.on_open_panel(move |name| {
+        ui.on_toggle_menu(move |name| {
             let Some(ui) = weak.upgrade() else { return };
-            let (uri, title) = match name.as_str() {
-                "devices" => (DEVICES, "Devices"),
-                "queue" => (QUEUE, "Queue"),
-                _ => (SETTINGS, "Settings"),
-            };
-            let was_open = top_uri().as_deref() == Some(uri);
-            while top_uri().is_some_and(|u| DOCK_VIEWS.contains(&u.as_str())) {
-                ui.invoke_back();
+            if name.is_empty() || ui.get_menu() == name {
+                close_menu(&ui);
+            } else {
+                open_menu(&ui, &api, &name);
             }
-            if !was_open {
-                open_view(&ui, &api, uri.into(), title.into());
-            }
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        let api = api.clone();
+        ui.on_menu_activate(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(action) = MENU.with(|m| m.borrow().get(index as usize).cloned()) else { return };
+            menu_activate(&ui, &api, index, action);
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        let api = api.clone();
+        ui.on_menu_back(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            open_menu(&ui, &api, "song");
+            ui.invoke_select_menu_index(1);
         });
     }
 
@@ -427,37 +414,333 @@ fn in_liked(ui: &Popup) -> bool {
     }
 }
 
-/// Tells the window which view is on top: the dock highlights its box, and lists you can't
-/// play as a whole hide the Play button.
-fn show_top_view(ui: &Popup) {
-    let top = top_uri().unwrap_or_default();
-    ui.set_view_playable(!DOCK_VIEWS.contains(&top.as_str()));
-    ui.set_top_view(top.strip_prefix("pluck:").unwrap_or("").into());
+fn close_menu(ui: &Popup) {
+    MENU_GEN.fetch_add(1, Ordering::SeqCst);
+    ui.set_menu("".into());
+    ui.set_menu_sub(false);
 }
 
-fn settings_items(p: &Settings) -> Vec<Item> {
-    let row = |title: &str, subtitle: &str, meta: String, key: &'static str| Item {
-        title: title.into(),
-        subtitle: subtitle.into(),
-        meta,
-        art_url: None,
-        action: Action::Setting(key),
+/// Opens a menu right of the panel (or shows it fresh), loading what it lists.
+fn open_menu(ui: &Popup, api: &Arc<Api>, name: &str) {
+    let generation = MENU_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    ui.set_menu(name.into());
+    ui.set_menu_sub(false);
+    ui.set_menu_meta("".into());
+    ui.set_menu_status("".into());
+    ui.set_menu_selected(0);
+    match name {
+        "song" => {
+            ui.set_menu_title("Song".into());
+            show_song_menu(ui);
+            check_liked(ui, api, generation);
+        }
+        "queue" => {
+            ui.set_menu_title("Queue".into());
+            set_menu_rows(ui, Vec::new());
+            ui.set_menu_status("Loading…".into());
+            let weak = ui.as_weak();
+            let api = api.clone();
+            std::thread::spawn(move || {
+                let result = api.queue_list();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if MENU_GEN.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    match result {
+                        Ok(items) => {
+                            ui.set_menu_meta(count(items.len(), "song").into());
+                            let rows = items
+                                .iter()
+                                .map(|i| {
+                                    let n = match i.action {
+                                        Action::QueueSkip(n) => n,
+                                        _ => 1,
+                                    };
+                                    (song_row(i), MenuAction::Skip(n))
+                                })
+                                .collect();
+                            show_song_rows(&ui, generation, rows, &items);
+                        }
+                        Err(e) => ui.set_menu_status(e.into()),
+                    }
+                });
+            });
+        }
+        "volume" => {
+            ui.set_menu_title("Volume".into());
+            set_menu_rows(ui, Vec::new());
+        }
+        _ => {
+            ui.set_menu_title("Settings".into());
+            show_settings_menu(ui);
+        }
+    }
+}
+
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
+}
+
+fn action_row(icon: &str, title: &str, on: bool, chevron: bool) -> MenuRow {
+    MenuRow { kind: 0, icon: icon.into(), title: title.into(), on, chevron, ..Default::default() }
+}
+
+fn song_row(i: &Item) -> MenuRow {
+    let art = cached_art(i.art_url.as_deref());
+    MenuRow {
+        kind: 1,
+        title: i.title.as_str().into(),
+        subtitle: i.subtitle.as_str().into(),
+        value: i.meta.as_str().into(),
+        has_art: art.is_some(),
+        art: art.map(Image::from_rgba8).unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+/// Puts rows in the menu, keeping the selected row where it was if it still exists.
+fn set_menu_rows(ui: &Popup, rows: Vec<(MenuRow, MenuAction)>) {
+    let (rows, actions): (Vec<MenuRow>, Vec<MenuAction>) = rows.into_iter().unzip();
+    let len = rows.len() as i32;
+    MENU.with(|m| *m.borrow_mut() = actions);
+    ui.set_menu_rows(ModelRc::new(VecModel::from(rows)));
+    if ui.get_menu_selected() >= len {
+        ui.set_menu_selected(0);
+    }
+}
+
+/// Song rows (the queue, the playlist picker), then their covers.
+fn show_song_rows(ui: &Popup, generation: u64, rows: Vec<(MenuRow, MenuAction)>, items: &[Item]) {
+    let empty = rows.is_empty();
+    set_menu_rows(ui, rows);
+    ui.set_menu_status(if empty { "Nothing here.".into() } else { "".into() });
+    let wanted: Vec<(usize, String)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, it)| Some((i, it.art_url.clone()?)))
+        .filter(|(_, url)| cached_art(Some(url)).is_none())
+        .collect();
+    if !wanted.is_empty() {
+        load_menu_art(ui.as_weak(), generation, wanted);
+    }
+}
+
+/// The Song menu's actions for the playing song.
+fn show_song_menu(ui: &Popup) {
+    let now = NOW.with(|n| n.borrow().clone()).filter(|p| p.uri.is_some());
+    let Some(now) = now else {
+        set_menu_rows(ui, Vec::new());
+        ui.set_menu_status("Nothing is playing.".into());
+        return;
     };
-    vec![
-        row(
-            "Close after picking a song",
-            "Off keeps Pluck open so you can pick more",
-            if p.close_after_pick { "On" } else { "Off" }.into(),
-            "close",
-        ),
-        row("Open on", "The list Pluck shows when it opens", p.open_on_label().into(), "open_on"),
-        row(
-            "Volume step",
-            "For Ctrl+Up / Ctrl+Down and scrolling on the now-playing card",
-            format!("{}%", p.volume_step),
-            "volume_step",
-        ),
-    ]
+    ui.set_menu_status("".into());
+    let liked = NOW_LIKED.get() == Some(true);
+    let mut rows = vec![
+        (action_row("heart", if liked { "Liked" } else { "Like" }, liked, false), MenuAction::Like),
+        (action_row("list-music", "Add to playlist", false, true), MenuAction::PickPlaylist),
+    ];
+    if let Some((uri, name)) = now.album {
+        rows.push((action_row("disc", "Go to album", false, false), MenuAction::Open(uri, name)));
+    }
+    if let Some((uri, name)) = now.artist_link {
+        rows.push((action_row("user", "Go to artist", false, false), MenuAction::Open(uri, name)));
+    }
+    set_menu_rows(ui, rows);
+}
+
+/// Asks Spotify whether the playing song is liked, then updates the Like row.
+fn check_liked(ui: &Popup, api: &Arc<Api>, generation: u64) {
+    let Some(uri) = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone())) else { return };
+    let weak = ui.as_weak();
+    let api = api.clone();
+    std::thread::spawn(move || {
+        let Ok(liked) = api.is_liked(&uri) else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let same = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone())) == Some(uri);
+            if same {
+                NOW_LIKED.set(Some(liked));
+            }
+            if same && MENU_GEN.load(Ordering::SeqCst) == generation {
+                show_song_menu(&ui);
+            }
+        });
+    });
+}
+
+fn show_settings_menu(ui: &Popup) {
+    let rows = PREFS.with(|p| {
+        let p = p.borrow();
+        let row = |title: &str, value: String, key: &'static str| {
+            (
+                MenuRow { kind: 2, title: title.into(), value: value.into(), ..Default::default() },
+                MenuAction::Setting(key),
+            )
+        };
+        vec![
+            row("Close after picking", if p.close_after_pick { "On" } else { "Off" }.into(), "close"),
+            row("Open on", p.open_on_label().into(), "open_on"),
+            row("Volume step", format!("{}%", p.volume_step), "volume_step"),
+        ]
+    });
+    set_menu_rows(ui, rows);
+}
+
+fn menu_activate(ui: &Popup, api: &Arc<Api>, index: i32, action: MenuAction) {
+    let now_uri = NOW.with(|n| n.borrow().as_ref().and_then(|p| p.uri.clone()));
+    match action {
+        MenuAction::Like => {
+            let Some(uri) = now_uri else { return };
+            let like = NOW_LIKED.get() != Some(true);
+            NOW_LIKED.set(Some(like));
+            show_song_menu(ui);
+            let weak = ui.as_weak();
+            let api = api.clone();
+            std::thread::spawn(move || {
+                let result = api.set_liked(&uri, like);
+                let _ = weak.upgrade_in_event_loop(move |ui| match result {
+                    Ok(()) => ui.set_status(
+                        if like { "Added to Liked Songs" } else { "Removed from Liked Songs" }.into(),
+                    ),
+                    Err(e) => {
+                        NOW_LIKED.set(Some(!like));
+                        if ui.get_menu() == "song" && !ui.get_menu_sub() {
+                            show_song_menu(&ui);
+                        }
+                        ui.set_status(e.into());
+                    }
+                });
+            });
+        }
+        MenuAction::PickPlaylist => {
+            if now_uri.is_none() {
+                return;
+            }
+            let generation = MENU_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            ui.set_menu_sub(true);
+            ui.set_menu_title("Add to playlist".into());
+            ui.set_menu_meta("".into());
+            ui.set_menu_selected(0);
+            set_menu_rows(ui, Vec::new());
+            ui.set_menu_status("Loading…".into());
+            let weak = ui.as_weak();
+            let api = api.clone();
+            std::thread::spawn(move || {
+                let result = api.own_playlists();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if MENU_GEN.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    match result {
+                        Ok(items) => {
+                            let rows = items
+                                .iter()
+                                .filter_map(|i| match &i.action {
+                                    Action::Context(uri) => {
+                                        Some((song_row(i), MenuAction::AddTo(uri.clone(), i.title.clone())))
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            show_song_rows(&ui, generation, rows, &items);
+                            if items.is_empty() {
+                                ui.set_menu_status("You have no playlists of your own yet.".into());
+                            }
+                        }
+                        Err(e) => ui.set_menu_status(e.into()),
+                    }
+                });
+            });
+        }
+        MenuAction::AddTo(playlist, name) => {
+            let Some(uri) = now_uri else { return };
+            open_menu(ui, api, "song");
+            ui.invoke_select_menu_index(1);
+            ui.set_status(format!("Adding to {name}…").into());
+            let weak = ui.as_weak();
+            let api = api.clone();
+            std::thread::spawn(move || {
+                let result = api.add_to_playlist(&playlist, &uri);
+                let _ = weak.upgrade_in_event_loop(move |ui| match result {
+                    Ok(()) => ui.set_status(format!("Added to {name}").into()),
+                    Err(e) => ui.set_status(e.into()),
+                });
+            });
+        }
+        MenuAction::Open(uri, name) => {
+            close_menu(ui);
+            open_view(ui, api, uri, name);
+        }
+        MenuAction::Skip(n) => {
+            let weak = ui.as_weak();
+            run_action(&weak, api, true, move |api| api.skip_n(n).map(|_| ""));
+            // If Pluck stays open, show the shorter queue once Spotify has moved on.
+            let api = api.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(900));
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if ui.get_menu() == "queue" {
+                        open_menu(&ui, &api, "queue");
+                    }
+                });
+            });
+        }
+        MenuAction::Setting(key) => {
+            PREFS.with(|p| {
+                let mut p = p.borrow_mut();
+                p.step(key);
+                if let Err(e) = p.save() {
+                    ui.set_status(e.into());
+                }
+            });
+            show_settings_menu(ui);
+            ui.set_menu_selected(index);
+        }
+    }
+}
+
+/// Fetch covers for menu rows with a few worker threads, filling rows in as they arrive.
+fn load_menu_art(weak: slint::Weak<Popup>, generation: u64, wanted: Vec<(usize, String)>) {
+    let wanted = Arc::new(wanted);
+    let next = Arc::new(AtomicUsize::new(0));
+    for _ in 0..wanted.len().min(4) {
+        let (weak, wanted, next) = (weak.clone(), wanted.clone(), next.clone());
+        std::thread::spawn(move || {
+            let agent = crate::spotify::agent();
+            loop {
+                let n = next.fetch_add(1, Ordering::SeqCst);
+                if n >= wanted.len() || MENU_GEN.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let (i, url) = &wanted[n];
+                let i = *i;
+                let Some(pixels) = row_art(&agent, url) else { continue };
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if MENU_GEN.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    let rows = ui.get_menu_rows();
+                    if let Some(mut row) = rows.row_data(i) {
+                        row.art = Image::from_rgba8(pixels);
+                        row.has_art = true;
+                        rows.set_row_data(i, row);
+                    }
+                });
+            }
+        });
+    }
+}
+
+/// A row-sized cover, from the cache or fetched (and then cached).
+fn row_art(agent: &ureq::Agent, url: &str) -> Option<Pixels> {
+    if let Some(p) = cached_art(Some(url)) {
+        return Some(p);
+    }
+    let img = fetch_image(agent, url)?;
+    let p = to_pixels(&image::imageops::resize(&img, 80, 80, image::imageops::FilterType::Triangle));
+    if let Ok(mut c) = ART_CACHE.get_or_init(Default::default).lock() {
+        c.insert(url.to_string(), p.clone());
+    }
+    Some(p)
 }
 
 fn show_search_tab(ui: &Popup, generation: u64) {
@@ -479,10 +762,6 @@ fn row_kind(action: &Action) -> i32 {
         Action::Context(c) if c.starts_with("spotify:album:") => 3,
         Action::Context(c) if c.starts_with("spotify:artist:") => 4,
         Action::Context(_) => 1,
-        Action::Device { kind: DeviceKind::Computer, .. } => 5,
-        Action::Device { kind: DeviceKind::Phone, .. } => 6,
-        Action::Device { kind: DeviceKind::Speaker, .. } => 7,
-        Action::Setting(_) => 8,
         Action::QueueSkip(_) => 0,
     }
 }
@@ -567,26 +846,16 @@ fn open_view(ui: &Popup, api: &Arc<Api>, uri: String, title: String) {
     });
     ui.set_view_title(title.into());
     ui.set_view_meta("".into());
-    show_top_view(ui);
     ui.set_query("".into());
     ui.set_status("".into());
     ui.set_rows(ModelRc::new(VecModel::<Row>::default()));
     SHOWN.with(|s| s.borrow_mut().clear());
     ui.set_loading(true);
 
-    if uri == SETTINGS {
-        let items = PREFS.with(|p| settings_items(&p.borrow()));
-        finish_view(ui, generation, Ok(items), "");
-        return;
-    }
     let weak = ui.as_weak();
     let api = api.clone();
     std::thread::spawn(move || {
-        let (result, noun) = if uri == DEVICES {
-            (api.devices(), "devices")
-        } else if uri == QUEUE {
-            (api.queue_list(), "songs")
-        } else if uri.starts_with("spotify:album:") {
+        let (result, noun) = if uri.starts_with("spotify:album:") {
             (api.album_tracks(&uri), "songs")
         } else if uri.starts_with("spotify:artist:") {
             (api.artist_albums(&uri), "releases")
@@ -721,22 +990,7 @@ fn load_row_art(weak: slint::Weak<Popup>, generation: u64, wanted: Vec<(usize, S
                 }
                 let (i, url) = &wanted[n];
                 let i = *i;
-                let pixels = match cached_art(Some(url)) {
-                    Some(p) => p,
-                    None => {
-                        let Some(img) = fetch_image(&agent, url) else { continue };
-                        let p = to_pixels(&image::imageops::resize(
-                            &img,
-                            80,
-                            80,
-                            image::imageops::FilterType::Triangle,
-                        ));
-                        if let Ok(mut c) = ART_CACHE.get_or_init(Default::default).lock() {
-                            c.insert(url.clone(), p.clone());
-                        }
-                        p
-                    }
-                };
+                let Some(pixels) = row_art(&agent, url) else { continue };
                 let url = url.clone();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     if LIST_GEN.load(Ordering::SeqCst) != generation {
@@ -776,7 +1030,10 @@ fn refresh_playback(weak: &slint::Weak<Popup>, api: &Api) {
         }
     };
     let Some(pb) = pb else {
-        let _ = weak.upgrade_in_event_loop(|ui| ui.set_np_visible(false));
+        let _ = weak.upgrade_in_event_loop(|ui| {
+            NOW.with(|n| n.borrow_mut().take());
+            ui.set_np_visible(false);
+        });
         return;
     };
     let cover = pb.art_url.as_deref().and_then(|u| fetch_image(&crate::spotify::agent(), u));
@@ -795,6 +1052,18 @@ fn show_playback(
     glow: Option<Pixels>,
     accent: Option<(u8, u8, u8)>,
 ) {
+    // A new song: the Song menu (if open) shows it, and whether it's liked is asked again.
+    let new_song = NOW.with(|n| n.borrow().as_ref().map(|p| p.uri.clone())) != Some(pb.uri.clone());
+    NOW.with(|n| *n.borrow_mut() = Some(pb.clone()));
+    if new_song {
+        NOW_LIKED.set(None);
+        if ui.get_menu() == "song"
+            && !ui.get_menu_sub()
+            && let Some(api) = API.get()
+        {
+            open_menu(ui, api, "song");
+        }
+    }
     ui.set_np_visible(true);
     ui.set_np_title(pb.title.into());
     ui.set_np_artist(pb.artist.into());

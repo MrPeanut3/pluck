@@ -12,7 +12,8 @@ const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 pub const SCOPES: &str = "user-read-playback-state user-modify-playback-state \
 user-read-currently-playing user-read-recently-played playlist-read-private \
-playlist-read-collaborative user-library-read";
+playlist-read-collaborative user-library-read user-library-modify \
+playlist-modify-private playlist-modify-public";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Token {

@@ -30,19 +30,8 @@ pub enum Action {
     Track { uri: String, context: Option<String> },
     /// Open (Enter) or play (Ctrl+Enter) a playlist, album, artist or Liked Songs.
     Context(String),
-    /// Move playback to this Spotify Connect device.
-    Device { id: String, kind: DeviceKind },
     /// A song in the queue: skip forward this many times to reach it.
     QueueSkip(usize),
-    /// A row in Settings: Enter steps to the next value.
-    Setting(&'static str),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DeviceKind {
-    Computer,
-    Phone,
-    Speaker,
 }
 
 /// Search results, one list per tab.
@@ -54,6 +43,11 @@ pub struct SearchResults {
 
 #[derive(Clone, Debug)]
 pub struct Playback {
+    /// The song's URI (None for podcast episodes).
+    pub uri: Option<String>,
+    /// URI and name of its album and of its first artist, for the Song menu.
+    pub album: Option<(String, String)>,
+    pub artist_link: Option<(String, String)>,
     pub title: String,
     pub artist: String,
     pub device: String,
@@ -207,43 +201,6 @@ impl Api {
         Ok(out)
     }
 
-    pub fn devices(&self) -> Result<Vec<Item>, String> {
-        let v = self.call("GET", "/me/player/devices", &[], None)?;
-        let list = v.and_then(|v| v["devices"].as_array().cloned()).unwrap_or_default();
-        Ok(list
-            .iter()
-            .filter_map(|d| {
-                let id = d["id"].as_str()?;
-                let kind = match d["type"].as_str().unwrap_or("") {
-                    "Computer" => DeviceKind::Computer,
-                    "Smartphone" | "Tablet" => DeviceKind::Phone,
-                    _ => DeviceKind::Speaker,
-                };
-                let ty = d["type"].as_str().unwrap_or("Device");
-                let subtitle = if d["is_restricted"].as_bool() == Some(true) {
-                    format!("{ty} · can't be controlled")
-                } else if d["is_active"].as_bool() == Some(true) {
-                    format!("{ty} · playing here")
-                } else {
-                    ty.to_string()
-                };
-                Some(Item {
-                    title: d["name"].as_str().unwrap_or("?").into(),
-                    subtitle,
-                    meta: d["volume_percent"].as_u64().map(|v| format!("{v}%")).unwrap_or_default(),
-                    art_url: None,
-                    action: Action::Device { id: id.into(), kind },
-                })
-            })
-            .collect())
-    }
-
-    /// Move playback to another device. `play` keeps music going if it was.
-    pub fn transfer(&self, id: &str, play: bool) -> Result<(), String> {
-        self.call("PUT", "/me/player", &[], Some(json!({ "device_ids": [id], "play": play })))
-            .map(|_| ())
-    }
-
     /// What plays next (Spotify returns up to about 20), each tagged with how far to skip.
     pub fn queue_list(&self) -> Result<Vec<Item>, String> {
         let v = self.call("GET", "/me/player/queue", &[], None)?.unwrap_or(Value::Null);
@@ -376,7 +333,11 @@ impl Api {
             return Ok(None);
         }
         let art = if item["album"].is_object() { &item["album"]["images"] } else { &item["images"] };
+        let link = |v: &Value| Some((v["uri"].as_str()?.to_string(), v["name"].as_str()?.to_string()));
         Ok(Some(Playback {
+            uri: (item["type"].as_str() == Some("track")).then(|| item["uri"].as_str().map(str::to_owned)).flatten(),
+            album: link(&item["album"]),
+            artist_link: link(&item["artists"][0]),
             title: item["name"].as_str().unwrap_or("").into(),
             artist: artists(item).unwrap_or_else(|| {
                 item["show"]["name"].as_str().unwrap_or("").into()
@@ -422,7 +383,7 @@ impl Api {
             Action::Track { uri, .. } => json!({ "uris": [uri] }),
             Action::Context(ctx) if ctx == "spotify:collection" => return self.play_liked(&device),
             Action::Context(ctx) => json!({ "context_uri": ctx }),
-            Action::Device { .. } | Action::QueueSkip(_) | Action::Setting(_) => {
+            Action::QueueSkip(_) => {
                 return Err("That isn't something to play.".into());
             }
         };
@@ -466,6 +427,47 @@ impl Api {
         self.call("POST", path, &[], None).map(|_| ())
     }
 
+    /// Whether a song is in Liked Songs.
+    pub fn is_liked(&self, uri: &str) -> Result<bool, String> {
+        let v = self.call("GET", "/me/library/contains", &[("uris", uri)], None)?;
+        Ok(v.and_then(|v| v[0].as_bool()).unwrap_or(false))
+    }
+
+    /// Add a song to Liked Songs, or take it out.
+    pub fn set_liked(&self, uri: &str, liked: bool) -> Result<(), String> {
+        let method = if liked { "PUT" } else { "DELETE" };
+        self.call(method, "/me/library", &[("uris", uri)], None).map(|_| ())
+    }
+
+    /// Playlists a song can be added to: the ones you made or collaborate on.
+    pub fn own_playlists(&self) -> Result<Vec<Item>, String> {
+        let me = self.call("GET", "/me", &[], None)?.and_then(|v| v["id"].as_str().map(str::to_owned));
+        let v = self.call("GET", "/me/playlists", &[("limit", "50")], None)?;
+        let mut out = Vec::new();
+        for p in v.as_ref().and_then(|v| v["items"].as_array()).into_iter().flatten() {
+            let mine = me.is_some() && p["owner"]["id"].as_str() == me.as_deref();
+            if !mine && p["collaborative"].as_bool() != Some(true) {
+                continue;
+            }
+            let (Some(name), Some(uri)) = (p["name"].as_str(), p["uri"].as_str()) else { continue };
+            let count = p["items"]["total"].as_u64().or(p["tracks"]["total"].as_u64());
+            out.push(Item {
+                title: name.into(),
+                subtitle: count.map(|c| format!("{c} songs")).unwrap_or_default(),
+                meta: String::new(),
+                art_url: pick_image(&p["images"], 64),
+                action: Action::Context(uri.into()),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn add_to_playlist(&self, playlist: &str, uri: &str) -> Result<(), String> {
+        let id = playlist.rsplit(':').next().unwrap_or("");
+        self.call("POST", &format!("/playlists/{id}/items"), &[], Some(json!({ "uris": [uri] })))
+            .map(|_| ())
+    }
+
     pub fn devices_summary(&self) -> Result<Vec<String>, String> {
         let v = self.call("GET", "/me/player/devices", &[], None)?;
         Ok(v.and_then(|v| v["devices"].as_array().cloned())
@@ -490,6 +492,9 @@ fn api_error(code: u16, body: &str) -> String {
         (403, "PREMIUM_REQUIRED") => "Spotify Premium is needed to control playback.".into(),
         (404, _) if msg.contains("device") || reason == "NO_ACTIVE_DEVICE" => {
             "No Spotify player found. Start one: systemctl --user start pluck-player".into()
+        }
+        (403, _) if msg.contains("scope") => {
+            "Pluck needs one more permission for this. Run: pluck login".into()
         }
         (429, _) => "Spotify says: too many requests. Wait a moment.".into(),
         _ if !msg.is_empty() => format!("Spotify: {msg} ({code})"),

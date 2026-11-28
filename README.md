@@ -23,19 +23,24 @@ First source: Spotify (needs **Spotify Premium**, the API only lets Premium acco
 | Shift+Enter | add a song to the queue |
 | type (in a list you opened) | filter it |
 | Esc / Left / Backspace | back out (Esc closes at the top level) |
-| Ctrl+D | devices: Enter moves playback there (also: the Devices box or the device chip) |
-| Ctrl+Q | queue: what plays next; Enter skips ahead to that song |
-| Ctrl+, | settings: Enter changes the selected one |
-| Ctrl+Up / Ctrl+Down | volume ±5 % or ±10 % (Settings; also: scroll over the volume bar or the now-playing card) |
+| Ctrl+Q | Queue menu: what plays next; Enter skips ahead to that song |
+| Ctrl+, | Settings menu: Enter changes the selected one |
+| (in a menu) Up / Down, Enter, Esc | move, pick, back to the list (typing also goes back to the list and searches) |
+| Ctrl+Up / Ctrl+Down | volume ±5 % or ±10 % (Settings; also: the Volume menu, or scroll over the now-playing card) |
 | Ctrl+Space | play / pause |
 | Ctrl+Left / Ctrl+Right | previous / next |
 | Esc | close |
 
 ## The dock
 
-Four boxes float beside the panel. **Source** (top) shows where the list comes from; hover it and Recent / Playlists / Liked slide out to the left. **Devices**, **Queue** and **Settings** open their list in the panel; click the box again (or Esc) to close it. Clicking the empty area around the panel closes Pluck.
+Five boxes float beside the panel. **Source** (top) shows where the list comes from; hover it and Recent / Playlists / Liked slide out to the left. The others open a menu on the right of the panel, sliding out from behind it; another box swaps what it shows, and the same box again (or Esc) closes it. While a menu is open the keyboard works in it, and the list stays usable.
 
-The **volume bar** floats on the right of the panel: it fills from the bottom in the cover's colour; click or drag to set it, scroll over it to step it.
+- **Song**: the playing song. Like it, add it to one of your playlists, or open its album or artist in the panel.
+- **Queue**: what plays now and next. Enter skips ahead to that song.
+- **Volume**: one big bar that fills from the bottom in the cover's colour. Click or drag to set it, scroll over it (or Up / Down) to step it.
+- **Settings**: Enter changes the selected one.
+
+Clicking the empty area around the panel closes Pluck.
 
 Settings (saved in `~/.config/pluck/settings.json`): close after picking a song, which source to open on (Recent, Playlists, Liked or the last one used), and the volume step.
 
@@ -71,7 +76,7 @@ An artist opens into their albums and singles (Spotify removed the artist top-tr
        match app-id="^pluck$"
        open-floating true
        open-focused true
-       // centres the panel on a 1920x1080 output (the window is 1160x620, panel at 345,40)
+       // centres the panel on a 1920x1080 output (the window is 1370x620, panel at 345,40)
        default-floating-position x=271 y=208 relative-to="top-left"
        geometry-corner-radius 0
        clip-to-geometry false
