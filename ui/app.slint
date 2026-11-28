@@ -1657,8 +1657,8 @@ export component Popup inherits Window {
         // ---- The tab under the bar: previous / next. It grows out of the bar's bottom edge
         // (same surface, inward-curved corners where it meets the bar), not a window of its own.
         Rectangle {
-            // 104px body plus a 12px inward curve on each side.
-            width: 128px;
+            // 104px body plus a 24px inward curve on each side, so it flares out at the base.
+            width: 152px;
             height: 45px;
             x: root.bar-x + (root.bar-w - self.width) / 2;
             // Starts 2px inside the bar so it covers the bar's bottom border where they join.
@@ -1670,29 +1670,29 @@ export component Popup inherits Window {
             Path {
                 width: parent.width;
                 height: parent.height;
-                viewbox-width: 128;
+                viewbox-width: 152;
                 viewbox-height: 45;
                 fill: Theme.bg;
-                commands: "M 0 0 L 0 1 A 12 12 0 0 1 12 13 L 12 30 A 14 14 0 0 0 26 44 L 102 44 A 14 14 0 0 0 116 30 L 116 13 A 12 12 0 0 1 128 1 L 128 0 Z";
+                commands: "M 0 0 L 0 1 A 24 24 0 0 1 24 25 L 24 30 A 14 14 0 0 0 38 44 L 114 44 A 14 14 0 0 0 128 30 L 128 25 A 24 24 0 0 1 152 1 L 152 0 Z";
             }
             // The outline, continuing the bar's border (no line where they join).
             Path {
                 width: parent.width;
                 height: parent.height;
-                viewbox-width: 128;
+                viewbox-width: 152;
                 viewbox-height: 45;
                 fill: transparent;
                 stroke: Theme.border;
                 stroke-width: 1px;
-                commands: "M 0 1.5 A 11.5 11.5 0 0 1 11.5 13 L 11.5 30 A 14.5 14.5 0 0 0 26 44.5 L 102 44.5 A 14.5 14.5 0 0 0 116.5 30 L 116.5 13 A 11.5 11.5 0 0 1 128 1.5";
+                commands: "M 0 1.5 A 23.5 23.5 0 0 1 23.5 25 L 23.5 30 A 14.5 14.5 0 0 0 38 44.5 L 114 44.5 A 14.5 14.5 0 0 0 128.5 30 L 128.5 25 A 23.5 23.5 0 0 1 152 1.5";
             }
             // Clicks on the tab's empty spots stop here instead of closing Pluck.
             TouchArea {
-                x: 12px;
+                x: 24px;
                 width: 104px;
             }
             HorizontalLayout {
-                x: 12px;
+                x: 24px;
                 y: 2px;
                 width: 104px;
                 height: 42px;
